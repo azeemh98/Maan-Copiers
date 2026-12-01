@@ -1140,7 +1140,7 @@
         </section>
 
         <section class="card stock-admin-only" id="recordWastageSection">
-          <h2>Record Wastage</h2>
+          <h2 id="wsFormTitle">Record Wastage</h2>
           <div class="row2">
             <div class="field">
               <label for="wsMaterial">Item</label>
@@ -1179,7 +1179,10 @@
             <div class="field"><label for="wsNote">Note (optional)</label><input type="text" id="wsNote" placeholder="What happened..."></div>
           </div>
           <div class="hint" id="wsHint">Select an item to see current stock.</div>
-          <button class="add-btn save-btn" id="saveWastageBtn"><span>Record Wastage</span><span></span></button>
+          <div style="display:flex; gap:10px; align-items:center;">
+            <button class="add-btn save-btn" id="saveWastageBtn" style="margin:0;"><span id="saveWastageLabel">Record Wastage</span><span></span></button>
+            <button class="btn-sm" id="cancelWastageEditBtn" style="display:none;">Cancel edit</button>
+          </div>
           <div class="status-msg" id="wastageStatus"></div>
         </section>
 
@@ -4840,7 +4843,9 @@
       const itemRows = validLines.map(li => {
         const realMaterialId = ticketLineMaterialId(li) || null;
         return { material_id: realMaterialId, description: li.description.trim() || 'Job', quantity: li.qty,
-          unit: li.unit || null, rate: li.rate, amount: li.qty * li.rate, print_sides: li.sides === 'double' ? 'double' : 'single' };
+          unit: li.unit || null, rate: li.rate, amount: li.qty * li.rate, print_sides: li.sides === 'double' ? 'double' : 'single',
+          service_id: li.service_id && li.service_id.indexOf('svc:') === 0 ? li.service_id.slice(4) : null,
+          ready_item_id: li.service_id && li.service_id.indexOf('rdy:') === 0 ? li.service_id.slice(4) : null };
       });
       const hasStockLines = itemRows.some(r => r.material_id);
 
@@ -5806,7 +5811,16 @@
   const SLIP_COPY_LABELS = ['SHOP COPY', 'CUSTOMER COPY', 'RECORD COPY'];
 
   function buildSlipHtml(ticket, items, copyLabel){
-    const lines = items.map(li => '<tr><td>' + li.description + (li.unit ? ' (' + li.unit + ')' : '') + '<br>' + fmtQty(li.quantity) + ' × ' + fmtMoney(li.rate) + '</td><td style="text-align:right;">' + fmtMoney(li.amount) + '</td></tr>').join('');
+    // Sides on every print line: "Both sides (F&B)" for duplex, "Single side" for sheet / page / print work.
+    const sidesOf = li => {
+      if (li.ready_item_id) return '';
+      if (li.print_sides === 'double') return 'Both sides (F&amp;B)';
+      const svc = li.service_id ? (services.find(x => x.id === li.service_id) || {}) : {};
+      const isPrint = /sheet|page|print/i.test((li.unit || '') + ' ' + (svc.name || '') + ' ' + (svc.category || '')) || !!li.material_id;
+      return isPrint ? 'Single side' : '';
+    };
+    const lines = items.map(li => { const sd = sidesOf(li);
+      return '<tr><td>' + li.description + (li.unit ? ' (' + li.unit + ')' : '') + (sd ? '<br><b>' + sd + '</b>' : '') + '<br>' + fmtQty(li.quantity) + ' × ' + fmtMoney(li.rate) + '</td><td style="text-align:right;">' + fmtMoney(li.amount) + '</td></tr>'; }).join('');
     const handlerName = staffName(ticket.created_by) || 'Unknown';
     // Who takes the job vs who actually produces it -- both on every copy.
     const operatorName = titleCase(ticket.operator_name) || staffName(ticket.assigned_operator_id) || 'Not assigned';
@@ -8856,6 +8870,21 @@
     if (wastageReason === 'employee_error' && !employeeId){ showStatus(statusEl, 'Choose which employee is responsible.', false); return; }
     const amount = Math.max(0, parseFloat($('wsAmount').value) || 0);
     const wDate = $('wsDate').value || todayISO();
+    if (wsEditingId){
+      if (!requireAdmin(statusEl)) return;
+      this.disabled = true;
+      try {
+        const { error } = await supabaseClient.rpc('admin_update_wastage', { p_id: wsEditingId, p_material_id: m.material_id, p_quantity: qty,
+          p_reason: wastageReason, p_employee_id: employeeId, p_amount: amount, p_print_sides: wastageSides, p_date: wDate, p_note: $('wsNote').value.trim() || null });
+        if (error) throw error;
+        showStatus(statusEl, 'Wastage updated — ' + fmtQty(qty) + ' ' + m.unit + ' of ' + m.name + (amount ? ' · ' + fmtMoney(amount) : '') + '. Stock was adjusted to match.', true);
+        endEditWastage();
+        await Promise.all([ refreshStockPanel(), refreshEmployeesPanel() ]);
+        if ($('salEmployee').value) loadSalarySummary();
+      } catch (err){ showStatus(statusEl, err.message || 'Could not update the wastage.', false); }
+      finally { this.disabled = false; }
+      return;
+    }
     this.disabled = true;
     try {
       const { data: mvRow, error: mvErr } = await supabaseClient.from('stock_movements').insert({
@@ -8882,6 +8911,34 @@
   });
 
   const WASTAGE_REASON_LABEL = { machine_error:'Printing Error by Machine', process_error:'Print, Cut, Lamination Error', employee_error:'By Employee' };
+
+  // ---- Admin: edit a wastage entry in the same form ----
+  let wsEditingId = null;
+  function startEditWastage(w){
+    if (!isAdmin){ alert('Only an admin can edit wastage.'); return; }
+    wsEditingId = w.id;
+    $('wsMaterial').value = w.material_id; $('wsMaterial').dispatchEvent(new Event('change'));
+    $('wsQty').value = Number(w.quantity);
+    const pill = document.querySelector('#wsReasonToggle .pill[data-reason="' + w.reason + '"]'); if (pill) pill.click();
+    if (w.employee_id) $('wsEmployee').value = w.employee_id;
+    wsSetSides(w.print_sides === 'double' ? 'double' : 'single');
+    wsAmountManual = true; $('wsAmount').value = Number(w.amount) || 0;
+    $('wsDate').value = w.wastage_date; $('wsNote').value = w.note || '';
+    $('wsFormTitle').textContent = '✎ Edit Wastage — ' + fmtDate(w.wastage_date);
+    $('saveWastageLabel').textContent = 'Update Wastage';
+    $('cancelWastageEditBtn').style.display = '';
+    $('wastageStatus').textContent = '';
+    $('recordWastageSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function endEditWastage(){
+    wsEditingId = null;
+    $('wsFormTitle').textContent = 'Record Wastage';
+    $('saveWastageLabel').textContent = 'Record Wastage';
+    $('cancelWastageEditBtn').style.display = 'none';
+    $('wsQty').value = 1; $('wsNote').value = ''; $('wsAmount').value = 0; $('wsDate').value = todayISO();
+    wsAmountManual = false; wsSetSides('single');
+  }
+  $('cancelWastageEditBtn').addEventListener('click', () => { endEditWastage(); $('wastageStatus').textContent = ''; });
 
   // Print sides + wastage amount on the Stock-tab "Record Wastage" form
   let wastageSides = 'single', wsAmountManual = false;
@@ -8935,12 +8992,13 @@
     if (rows.length === 0){ tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No wastage recorded yet.</td></tr>'; return; }
     tbody.innerHTML = rows.map(w => {
       const mat = w.stock_materials || { name:'Unknown', unit:'unit' };
-      const delBtn = isAdmin ? '<button class="ws-del danger" data-id="' + w.id + '" title="Delete">✕</button>' : '';
+      const delBtn = isAdmin ? '<button class="ws-edit" data-id="' + w.id + '" title="Edit (admin)">✎</button><button class="ws-del danger" data-id="' + w.id + '" title="Delete">✕</button>' : '';
       return '<tr><td>' + fmtDate(w.wastage_date) + '</td><td class="item-name">' + mat.name + '</td><td>' + fmtQty(w.quantity) + ' ' + mat.unit + '</td>' +
         '<td>' + (w.print_sides === 'double' ? 'Both sides' : (w.print_sides === 'single' ? 'Single side' : '—')) + '</td>' +
         '<td>' + WASTAGE_REASON_LABEL[w.reason] + '</td><td>' + (w.employees?.name || '—') + '</td><td>' + (w.amount > 0 ? fmtMoney(w.amount) : '—') + '</td>' +
         '<td><div class="row-actions">' + delBtn + '</div></td></tr>';
     }).join('');
+    tbody.querySelectorAll('.ws-edit').forEach(btn => btn.addEventListener('click', function(){ const w = wastageRecords.find(x => x.id === this.dataset.id); if (w) startEditWastage(w); }));
     tbody.querySelectorAll('.ws-del').forEach(btn => btn.addEventListener('click', async function(){
       if (!window.confirm('Delete this wastage entry? This does not restore the stock automatically.')) return;
       const { error } = await supabaseClient.from('wastage_records').delete().eq('id', this.dataset.id);
