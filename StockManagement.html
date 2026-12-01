@@ -297,6 +297,10 @@
   /* Sides dropdown: smaller arrow gutter so "Single Side" / "Front & Back" never run under the arrow */
   .li-table select{ padding-right:24px; background-position:right 8px center; text-overflow:ellipsis; white-space:nowrap; }
   .tk-rate-hint{ font-size:11px; color:var(--muted); margin-top:4px; line-height:1.35; }
+  .sd-badge{ display:inline-block; font-size:10px; font-weight:800; letter-spacing:.03em; padding:1px 5px; border-radius:4px; margin-left:5px; vertical-align:1px; }
+  .sd-badge.ss{ background:var(--accent-soft); color:var(--accent-dark, var(--accent)); }
+  .sd-badge.bs{ background:#fde7c7; color:#9a5b00; }
+  .sd-badge.mx{ background:var(--bg); color:var(--muted); border:1px solid var(--border); }
   .tk-rate-hint b{ color:var(--ink, inherit); }
   .tk-rate-hint button{ font-size:11px; padding:1px 6px; margin-left:4px; border:1px solid var(--line, #ddd); background:var(--card, #fff); border-radius:5px; cursor:pointer; }
   .li-remove{ background:none; border:none; color:var(--faint); cursor:pointer; font-size:15px; }
@@ -1646,7 +1650,15 @@
           <div class="field"><label for="mpwTicket">For job (optional)</label><input type="text" id="mpwTicket" placeholder="e.g. JT-0879 or 879"></div>
           <div class="field"><label for="mpwNote">Note (optional)</label><input type="text" id="mpwNote" maxlength="300" placeholder="e.g. wrong colour, paper jam"></div>
         </div>
-        <label class="mpw-check" id="mpwDoubleWrap" style="margin:0 0 12px;"><input type="checkbox" id="mpwDouble"> Front &amp; Back (2 Konica clicks per sheet)</label>
+        <div class="field" style="margin-bottom:12px;">
+          <label>Print</label>
+          <div class="pill-toggle" id="mpwSidesToggle">
+            <button type="button" class="pill active" data-sides="single">Single side (SS)</button>
+            <button type="button" class="pill" data-sides="double">Both sides (BS)</button>
+          </div>
+          <div class="hint" id="mpwSidesHint" style="margin-top:4px;"></div>
+          <input type="checkbox" id="mpwDouble" style="display:none;">
+        </div>
         <button class="add-btn save-btn" id="mpwSaveBtn"><span>Log Wastage</span><span id="mpwClicks"></span></button>
         <div class="status-msg" id="mpwStatus"></div>
       </div>
@@ -5473,6 +5485,14 @@
   }
 
   // ---- Job slip details pop-up: customer, machine, every line with its material, money, history ----
+  // SS = single side, BS = both sides (front & back), SS+BS = a slip with both for the same paper
+  function sidesBadge(v){
+    if (v === 'double') return '<span class="sd-badge bs" title="Both sides (front & back)">BS</span>';
+    if (v === 'single') return '<span class="sd-badge ss" title="Single side">SS</span>';
+    if (v === 'mixed') return '<span class="sd-badge mx" title="Both single-side and both-side lines on this slip">SS+BS</span>';
+    return '';
+  }
+  const sidesText = v => v === 'double' ? 'BS' : (v === 'single' ? 'SS' : (v === 'mixed' ? 'SS+BS' : ''));
   function closeJobDetails(){ $('jdPanel').classList.remove('show'); $('jdBackdrop').classList.remove('show'); }
   $('jdClose').addEventListener('click', closeJobDetails);
   $('jdBackdrop').addEventListener('click', closeJobDetails);
@@ -6596,8 +6616,8 @@
   function renderMpwSummary(){
     const m = mpwMaterial(), qty = parseFloat($('mpwSheets').value) || 0, onCounter = mpwOnCounter();
     $('mpwQtyLabel').textContent = 'Quantity' + (m ? ' (' + m.unit + ')' : ' (sheets)');
-    $('mpwDoubleWrap').style.display = onCounter ? '' : 'none';
-    if (!onCounter) $('mpwDouble').checked = false;
+    $('mpwSidesHint').textContent = onCounter ? (mpwSides === 'double' ? 'Both sides = 2 Konica clicks per sheet.' : '1 Konica click per sheet.') : '';
+    $('mpwDouble').checked = mpwSides === 'double';
     const parts = [];
     if (m && qty > 0) parts.push(fmtQty(qty) + ' ' + m.unit + ' out of stock');
     if (onCounter && qty > 0) parts.push(fmtQty(Math.floor(qty) * ($('mpwDouble').checked ? 2 : 1)) + ' Konica clicks');
@@ -6605,6 +6625,9 @@
     $('mpwHint').innerHTML = !m && $('mpwMachine').value !== MACHINE_COUNTER_MACHINE
       ? 'Pick the material that was wasted.' : (m ? ticketStockHintFor({ service_id: 'mat:' + m.id }) : '');
   }
+  let mpwSides = 'single';
+  function mpwSetSides(v){ mpwSides = v; document.querySelectorAll('#mpwSidesToggle .pill').forEach(b => b.classList.toggle('active', b.dataset.sides === v)); renderMpwSummary(); }
+  document.querySelectorAll('#mpwSidesToggle .pill').forEach(b => b.addEventListener('click', function(){ mpwSetSides(this.dataset.sides); }));
   ['mpwSheets'].forEach(id => $(id).addEventListener('input', renderMpwSummary));
   ['mpwDouble', 'mpwMachine', 'mpwMaterial'].forEach(id => $(id).addEventListener('change', renderMpwSummary));
 
@@ -6630,7 +6653,8 @@
       return '<tr><td>' + fmtTimeOnly(w.created_at) + '</td><td>' + escHtml(staffName(w.created_by) || '—') + '</td>' +
         '<td>' + escHtml(w.machine) + '</td>' +
         '<td>' + (w.material_id ? escHtml(mat ? mat.name : 'Stock item') : '<span class="hint">Customer\'s paper</span>') + '</td>' +
-        '<td style="text-align:right; font-weight:700;">' + fmtQty(w.sheets) + (mat ? ' <span class="hint">' + escHtml(mat.unit) + '</span>' : '') + (w.double_sided ? '<div class="item-cat">Front &amp; Back</div>' : '') + '</td>' +
+        '<td style="text-align:right; font-weight:700;">' + fmtQty(w.sheets) + (mat ? ' <span class="hint">' + escHtml(mat.unit) + '</span>' : '') +
+          ((w.print_sides || (w.double_sided ? 'double' : '')) ? sidesBadge(w.print_sides || 'double') : '') + '</td>' +
         '<td>' + escHtml(PRINT_WASTAGE_REASON[w.reason] || w.reason) + '</td><td>' + escHtml(w.job_tickets ? w.job_tickets.ticket_no : '—') + '</td>' +
         '<td style="text-align:right;">' + (clicks ? fmtQty(clicks) : '—') + '</td>' +
         '<td>' + escHtml(w.note || '—') + '</td>' +
@@ -6662,12 +6686,12 @@
       const reason = $('mpwReason').value;
       const { error } = await supabaseClient.rpc('log_wastage_entry', {
         p_org_id: currentOrgId, p_machine: machine, p_material_id: m ? m.id : null, p_quantity: qty,
-        p_double_sided: $('mpwDouble').checked, p_reason: reason,
+        p_double_sided: mpwSides === 'double', p_reason: reason,
         p_ticket_no: $('mpwTicket').value.trim() || null, p_note: $('mpwNote').value.trim() || null
       });
       if (error) throw error;
       showStatus(statusEl, 'Logged: ' + (m ? fmtQty(qty) + ' ' + m.unit + ' of ' + m.name : fmtQty(qty) + ' sheets (customer\'s paper)') + ' — ' + PRINT_WASTAGE_REASON[reason].toLowerCase() + ' on ' + machine + '.', true);
-      $('mpwSheets').value = ''; $('mpwTicket').value = ''; $('mpwNote').value = ''; $('mpwDouble').checked = false;
+      $('mpwSheets').value = ''; $('mpwTicket').value = ''; $('mpwNote').value = ''; $('mpwDouble').checked = false; mpwSetSides('single');
       await afterWastageChange();
     } catch (err){ showStatus(statusEl, err.message || 'Could not log this.', false); }
     finally { this.disabled = false; }
@@ -7596,7 +7620,7 @@
         const k = SH_KIND[r.kind] || [r.kind, 'received', -1];
         return '<tr><td>' + fmtDate(r.day) + '</td><td><span class="status-badge ' + k[1] + '">' + k[0] + '</span></td>' +
           '<td class="item-name">' + escHtml(r.item) + '<div class="item-cat">' + escHtml(r.category) + '</div></td>' +
-          '<td style="text-align:right; font-weight:700;">' + (k[2] > 0 ? '+' : '−') + fmtQty(Number(r.quantity)) + ' <span class="item-cat">' + escHtml(r.unit) + '</span></td>' +
+          '<td style="text-align:right; font-weight:700; white-space:nowrap;">' + (k[2] > 0 ? '+' : '−') + fmtQty(Number(r.quantity)) + ' <span class="item-cat">' + escHtml(r.unit) + '</span>' + (r.fam === 'sheet' ? sidesBadge(r.sides) : '') + '</td>' +
           '<td>' + escHtml(r.ticket_no || r.invoice_no || '—') + '</td><td>' + escHtml(r.customer ? titleCase(r.customer) : '—') + '</td>' +
           '<td>' + escHtml(r.machine || '—') + '</td><td>' + escHtml(r.note || '—') + '</td><td>' + escHtml(staffName(r.created_by)) + '</td></tr>';
       }).join('') : '<tr class="empty-row"><td colspan="9">' + (shRows.length ? 'Nothing matches the filters.' : 'No stock movements in ' + range + '.') + '</td></tr>';
@@ -7613,8 +7637,9 @@
       const key = (r.party_key || r.customer) + '|' + r.material_id;
       if (!byDay.has(r.day)) byDay.set(r.day, new Map());
       const d = byDay.get(r.day);
-      if (!d.has(key)) d.set(key, { cust: titleCase(r.customer), item: r.item, unit: r.unit, cat: r.category, qty: 0, refs: new Set() });
+      if (!d.has(key)) d.set(key, { cust: titleCase(r.customer), item: r.item, unit: r.unit, cat: r.category, fam: r.fam, qty: 0, refs: new Set(), sides: new Set() });
       const x = d.get(key); x.qty += (r.kind === 'job_return' ? -1 : 1) * Number(r.quantity);
+      if (r.sides && r.kind !== 'job_return'){ if (r.sides === 'mixed'){ x.sides.add('single'); x.sides.add('double'); } else x.sides.add(r.sides); }
       const ref = r.ticket_no || r.invoice_no; if (ref) x.refs.add(ref);
     });
     const days = [...byDay.keys()].sort().reverse();
@@ -7628,7 +7653,8 @@
         ' · ' + custs + ' customer' + (custs === 1 ? '' : 's') + '</span></td></tr>' +
         list.map((x, i) => '<tr class="pm-sub"><td></td><td>' + (i === 0 || list[i - 1].cust !== x.cust ? '<b>' + escHtml(x.cust) + '</b>' : '') + '</td>' +
           '<td>' + escHtml(x.item) + ' <span class="item-cat">' + escHtml(x.cat) + '</span></td>' +
-          '<td style="text-align:right; font-weight:700;">' + fmtQty(Math.round(x.qty * 100) / 100) + ' <span class="item-cat">' + escHtml(x.unit) + '</span></td>' +
+          '<td style="text-align:right; font-weight:700; white-space:nowrap;">' + fmtQty(Math.round(x.qty * 100) / 100) + ' <span class="item-cat">' + escHtml(x.unit) + '</span>' +
+            (x.fam === 'sheet' ? sidesBadge(x.sides.size === 2 ? 'mixed' : [...x.sides][0]) : '') + '</td>' +
           '<td style="font-size:12px;">' + escHtml([...x.refs].join(', ')) + '</td></tr>').join('');
       shownLines += list.length;
     });
@@ -7655,9 +7681,9 @@
     const outs = shFiltered(true).filter(r => r.customer && ['job', 'job_return', 'sale'].includes(r.kind));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hist.map(r => { const k = SH_KIND[r.kind] || [r.kind, '', -1]; return { Date: r.day, Type: k[0], Item: r.item, Category: r.category,
-      Qty: k[2] * Number(r.quantity), Unit: r.unit, 'Slip / bill': r.ticket_no || r.invoice_no || '', Customer: r.customer ? titleCase(r.customer) : '', Machine: r.machine || '', Note: r.note || '', By: staffName(r.created_by) }; })), 'History');
+      Qty: k[2] * Number(r.quantity), Unit: r.unit, Sides: r.fam === 'sheet' ? sidesText(r.sides) : '', 'Slip / bill': r.ticket_no || r.invoice_no || '', Customer: r.customer ? titleCase(r.customer) : '', Machine: r.machine || '', Note: r.note || '', By: staffName(r.created_by) }; })), 'History');
     if (outs.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(outs.slice().sort((a, b) => a.day.localeCompare(b.day) || (a.customer || '').localeCompare(b.customer || ''))
-      .map(r => ({ Date: r.day, Customer: titleCase(r.customer), Item: r.item, Category: r.category, Qty: (r.kind === 'job_return' ? -1 : 1) * Number(r.quantity), Unit: r.unit, 'Slip / bill': r.ticket_no || r.invoice_no || '' }))), 'Who got what');
+      .map(r => ({ Date: r.day, Customer: titleCase(r.customer), Item: r.item, Category: r.category, Qty: (r.kind === 'job_return' ? -1 : 1) * Number(r.quantity), Unit: r.unit, Sides: r.fam === 'sheet' ? sidesText(r.sides) : '', 'Slip / bill': r.ticket_no || r.invoice_no || '' }))), 'Who got what');
     XLSX.writeFile(wb, 'Stock-History-' + ($('shFrom').value || '') + '-to-' + ($('shTo').value || todayISO()) + '.xlsx');
   });
 
@@ -9030,7 +9056,7 @@
       const mat = w.stock_materials || { name:'Unknown', unit:'unit' };
       const delBtn = isAdmin ? '<button class="ws-edit" data-id="' + w.id + '" title="Edit (admin)">✎</button><button class="ws-del danger" data-id="' + w.id + '" title="Delete">✕</button>' : '';
       return '<tr><td>' + fmtDate(w.wastage_date) + '</td><td class="item-name">' + mat.name + '</td><td>' + fmtQty(w.quantity) + ' ' + mat.unit + '</td>' +
-        '<td>' + (w.print_sides === 'double' ? 'Both sides' : (w.print_sides === 'single' ? 'Single side' : '—')) + '</td>' +
+        '<td>' + (w.print_sides ? sidesBadge(w.print_sides).replace('margin-left:5px', '') : '—') + '</td>' +
         '<td>' + WASTAGE_REASON_LABEL[w.reason] + '</td><td>' + (w.employees?.name || '—') + '</td><td>' + (w.amount > 0 ? fmtMoney(w.amount) : '—') + '</td>' +
         '<td><div class="row-actions">' + delBtn + '</div></td></tr>';
     }).join('');
