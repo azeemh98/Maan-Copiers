@@ -4087,7 +4087,16 @@
   async function loadTicketMaterials(){
     const { data, error } = await supabaseClient.rpc('list_active_materials', { p_org_id: currentOrgId });
     ticketMaterials = error ? [] : (data || []);
+    await loadTicketReadyItems();
   }
+  // Ready Stock (finished goods) can be sold on a slip too: picking one takes it off the shelf,
+  // logged against the slip and its bill.
+  let ticketReadyItems = [];
+  async function loadTicketReadyItems(){
+    const { data, error } = await supabaseClient.from('ready_stock_items').select('id, code, category, quantity').eq('org_id', currentOrgId).order('category').order('code');
+    ticketReadyItems = error ? [] : (data || []);
+  }
+  const readyItemOf = value => value && value.indexOf('rdy:') === 0 ? ticketReadyItems.find(x => x.id === value.slice(4)) || null : null;
 
   // Machine operators (rohit, jai, araaz, ankur, …) — a name-only list any ticket creator
   // can assign a job to, same minimal-exposure pattern as list_employee_names.
@@ -4287,7 +4296,8 @@
     $('tkAdvance').value = ''; $('tkAdvanceMode').value = 'cash';
     $('tkAdvanceInputLabel').textContent = editingTicketPaid > 0 ? 'More advance received now (₹, optional) — ' + fmtMoney(editingTicketPaid) + ' already paid' : 'Advance received (₹, optional)';
     ticketLineItems = (items && items.length ? items : [{}]).map(li => ({
-      service_id: li.service_id ? 'svc:' + li.service_id : (li.material_id ? 'mat:' + li.material_id : ''),
+      service_id: li.ready_item_id ? 'rdy:' + li.ready_item_id : (li.service_id ? 'svc:' + li.service_id : (li.material_id ? 'mat:' + li.material_id : '')),
+      origReady: li.ready_item_id || '', origQty: Number(li.quantity) || 0,
       paper_id: li.service_id && li.material_id ? li.material_id : '',
       description: li.description || '', qty: Number(li.quantity) || 1, unit: li.unit || '', rate: Number(li.rate) || 0,
       sides: li.print_sides === 'double' ? 'double' : 'single',
@@ -4400,6 +4410,7 @@
     const id = value.slice(4);
     if (value.indexOf('svc:') === 0){ const s = services.find(x => x.id === id); return s ? s.name + ' — ' + s.category : ''; }
     if (value.indexOf('mat:') === 0){ const m = ticketMaterials.find(x => x.id === id); return m ? m.name + ' — Stock: ' + m.category : ''; }
+    if (value.indexOf('rdy:') === 0){ const r = ticketReadyItems.find(x => x.id === id); return r ? r.code + ' — Ready Stock: ' + r.category : ''; }
     return '';
   }
   // Plain name → catalog entry, for recognizing a typed description that matches a real
@@ -4425,6 +4436,13 @@
       ticketAutoMatchByName[m.name.trim().toLowerCase()] = entry;
       html += '<option value="' + label.replace(/"/g,'&quot;') + '"></option>';
     });
+    ticketReadyItems.forEach(r => {
+      const label = r.code + ' — Ready Stock: ' + r.category;
+      const entry = { value: 'rdy:' + r.id, name: r.code, unit: 'pcs', rate: null };
+      serviceLookupByLabel[label] = entry;
+      if (!ticketAutoMatchByName[r.code.trim().toLowerCase()]) ticketAutoMatchByName[r.code.trim().toLowerCase()] = entry;
+      html += '<option value="' + label.replace(/"/g,'&quot;') + '">' + fmtQty(r.quantity) + ' ready</option>';
+    });
     $('tkServiceDatalist').innerHTML = html;
   }
   function renderTicketServiceOptions(){
@@ -4441,6 +4459,15 @@
   // Only speaks up when a linked stock item is genuinely low/out — silent otherwise, since
   // this is a heads-up before finishing the ticket, not a block on creating it.
   function ticketStockHintFor(li){
+    const rdy = readyItemOf(li.service_id);
+    if (rdy){
+      // on an edited slip, what this slip already took is still "its own"
+      const mine = editingTicketId && li.origReady === rdy.id ? Number(li.origQty) || 0 : 0;
+      const avail = Number(rdy.quantity) + mine;
+      if (avail <= 0) return '<span class="status-badge out">READY STOCK: NONE LEFT</span>';
+      if (li.qty > avail) return '<span class="status-badge out">ONLY ' + fmtQty(avail) + ' READY</span>';
+      return '<span class="status-badge ok">📦 ' + fmtQty(avail) + ' ready on the shelf</span>';
+    }
     const matId = ticketLineMaterialId(li);
     if (!matId) return '';
     const m = ticketMaterials.find(x => x.id === matId);
@@ -4578,6 +4605,7 @@
     const amtInput = tr.querySelector('.tk-amt');
     if (amtInput && document.activeElement !== amtInput) amtInput.value = Math.round(li.qty * li.rate * 100) / 100;
     const rateHint = tr.querySelector('.tk-rate-hint'); if (rateHint) rateHint.innerHTML = partyRateHintHtml(li);
+    if (readyItemOf(li.service_id)){ const sh = tr.querySelector('.tk-stock-hint'); if (sh) sh.innerHTML = ticketStockHintFor(li); }
     updateTicketTotal();
   }
   function computeTicketTotal(){ return ticketLineItems.reduce((s,li) => s + li.qty * li.rate, 0); }
@@ -4670,6 +4698,7 @@
         const itemsPayload = validLines.map(li => ({
           service_id: li.service_id && li.service_id.indexOf('svc:') === 0 ? li.service_id.slice(4) : '',
           material_id: ticketLineMaterialId(li),
+          ready_item_id: li.service_id && li.service_id.indexOf('rdy:') === 0 ? li.service_id.slice(4) : '',
           description: li.description.trim() || 'Job', quantity: li.qty, unit: li.unit || '', rate: li.rate,
           print_sides: li.sides === 'double' ? 'double' : 'single'
         }));
@@ -4706,6 +4735,7 @@
       const itemsPayload = validLines.map(li => ({
         service_id: li.service_id && li.service_id.indexOf('svc:') === 0 ? li.service_id.slice(4) : '',
         material_id: ticketLineMaterialId(li),
+        ready_item_id: li.service_id && li.service_id.indexOf('rdy:') === 0 ? li.service_id.slice(4) : '',
         description: li.description.trim() || 'Job', quantity: li.qty, unit: li.unit || '', rate: li.rate,
         print_sides: li.sides === 'double' ? 'double' : 'single'
       }));
@@ -4767,6 +4797,7 @@
   async function refreshTicketsPanel(){
     await loadServices();
     await loadTicketMaterials();
+    if (!isWalkinOnly && typeof refreshReadyStockPanel === 'function') refreshReadyStockPanel().catch(() => {});
     await loadOperators();
     await loadAssignableMembers();
     renderTicketCreatorFilter();
@@ -5311,7 +5342,8 @@
     html += '<div class="jd-sec">Job lines</div><div class="table-scroll"><table class="jd-table"><thead><tr><th>Item</th><th>Material / paper</th><th class="num">Qty</th><th>Sides</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>' +
       (items.length ? items.map(li => {
         const svc = li.service_id ? svcName(li.service_id) : '';
-        const mat = li.material_id ? matName(li.material_id) : '';
+        const rdyIt = li.ready_item_id ? ticketReadyItems.find(x => x.id === li.ready_item_id) : null;
+        const mat = li.material_id ? matName(li.material_id) : (li.ready_item_id ? '📦 Ready Stock' + (rdyIt ? ': ' + rdyIt.code : '') : '');
         const title = li.description || svc || mat || '—';
         const sub = svc && svc !== title ? svc : '';
         return '<tr><td><b>' + escHtml(title) + '</b>' + (sub ? '<div class="sub">' + escHtml(sub) + '</div>' : '') + '</td>' +
@@ -5894,7 +5926,7 @@
   ['rsLogFrom', 'rsLogTo'].forEach(id => $(id).addEventListener('change', loadReadyStockOutLog));
   $('rsLogKind').addEventListener('change', renderReadyStockOutLog);
   const RS_KIND = { in: ['Stock In', 'ok'], out: ['Out · bill', 'received'], reduce: ['Reduced', 'low'], removed: ['Deleted', 'out'] };
-  const RS_SRC = { new: 'new item', edit: 'edited', import: 'Excel import', delete: 'item deleted', bill: '' };
+  const RS_SRC = { new: 'new item', edit: 'edited', import: 'Excel import', delete: 'item deleted', bill: '', ticket: 'job slip' };
   async function loadReadyStockOutLog(){
     const from = $('rsLogFrom').value || '2000-01-01', to = $('rsLogTo').value || todayISO();
     const { data, error } = await supabaseClient.from('ready_stock_moves').select('*').eq('org_id', currentOrgId)
@@ -5905,7 +5937,7 @@
   function rsLogFiltered(ignoreKind){
     const term = $('rsLogSearch').value.trim().toLowerCase(), kind = ignoreKind ? '' : $('rsLogKind').value;
     return rsOutLog.filter(m => (!kind || m.kind === kind) &&
-      (!term || [m.item_code, m.item_category, m.invoice_no, m.party_name, m.note].some(v => (v || '').toLowerCase().includes(term))));
+      (!term || [m.item_code, m.item_category, m.invoice_no, m.ticket_no, m.party_name, m.note].some(v => (v || '').toLowerCase().includes(term))));
   }
   function rsSummaryRows(){ return rsLogFiltered(true).filter(m => m.kind === 'out'); }
   function renderReadyStockOutLog(){
@@ -5930,10 +5962,10 @@
           '<td class="item-name">' + escHtml(m.item_code) + '<div class="item-cat">' + escHtml(m.item_category || '') + '</div></td>' +
           '<td style="text-align:right; font-weight:700;">' + sign + fmtQty(m.quantity) + '</td>' +
           '<td style="text-align:right;">' + (m.qty_after != null ? fmtQty(m.qty_after) : '—') + '</td>' +
-          '<td>' + (m.invoice_no ? '<b>' + escHtml(m.invoice_no) + '</b>' : '—') + '</td><td>' + escHtml(m.party_name || '—') + '</td>' +
+          '<td>' + ([m.ticket_no, m.invoice_no].filter(Boolean).map(x => '<b>' + escHtml(x) + '</b>').join(' / ') || '—') + '</td><td>' + escHtml(m.party_name || '—') + '</td>' +
           '<td>' + escHtml([m.note, src].filter(Boolean).join(' · ') || '—') + '</td>' +
           '<td>' + escHtml(staffName(m.created_by)) + '</td>' +
-          '<td>' + (isAdmin && m.kind === 'out' ? '<button class="rs-undo danger" data-id="' + m.id + '" title="Undo — puts the quantity back on the shelf">↩</button>' : '') + '</td></tr>';
+          '<td>' + (isAdmin && m.kind === 'out' && m.source !== 'ticket' ? '<button class="rs-undo danger" data-id="' + m.id + '" title="Undo — puts the quantity back on the shelf">↩</button>' : '') + '</td></tr>';
       }).join('') : '<tr class="empty-row"><td colspan="10">' + (rsOutLog.length ? 'Nothing matches the filters.' : 'No Ready Stock entries in ' + range + '.') + '</td></tr>';
       $('rsLogHint').textContent = rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies') + ' · ' + range + (rsOutLog.length >= 3000 ? ' · showing the latest 3,000 — narrow the dates' : '') +
         '. History starts from when this log was switched on.';
@@ -5957,7 +5989,7 @@
       if (!byDay.has(day)) byDay.set(day, new Map());
       const d = byDay.get(day);
       if (!d.has(key)) d.set(key, { cust, item: m.item_code, cat: m.item_category, qty: 0, bills: new Set() });
-      const x = d.get(key); x.qty += Number(m.quantity); if (m.invoice_no) x.bills.add(m.invoice_no);
+      const x = d.get(key); x.qty += Number(m.quantity); if (m.invoice_no) x.bills.add(m.invoice_no); else if (m.ticket_no) x.bills.add(m.ticket_no);
     });
     const days = [...byDay.keys()].sort().reverse();
     $('rsSumBody').innerHTML = days.length ? days.map(day => {
