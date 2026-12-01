@@ -1282,6 +1282,7 @@
             <div class="field">
               <label for="tkMachine">Machine (optional)</label>
               <input type="text" id="tkMachine" list="tkMachineDatalist" placeholder="e.g. KONIKA MINOLTA, FLEX PRINTING" autocomplete="off">
+              <div class="hint" id="tkReadyOnlyHint" style="display:none; margin-top:4px;">📦 Only Ready Stock on this slip — no machine or operator needed. It goes straight to <b>Ready</b> and skips the Machine board.</div>
               <datalist id="tkMachineDatalist"></datalist>
             </div>
             <div class="field">
@@ -4654,7 +4655,12 @@
     if (readyItemOf(li.service_id)){ const sh = tr.querySelector('.tk-stock-hint'); if (sh) sh.innerHTML = ticketStockHintFor(li); }
     updateTicketTotal();
   }
-  function computeTicketTotal(){ return ticketLineItems.reduce((s,li) => s + li.qty * li.rate, 0); }
+  function computeTicketTotal(){
+    const filled = ticketLineItems.filter(li => li.service_id || (li.description || '').trim());
+    const readyOnly = filled.length > 0 && filled.every(li => li.service_id && li.service_id.indexOf('rdy:') === 0);
+    const h = document.getElementById('tkReadyOnlyHint'); if (h) h.style.display = readyOnly ? '' : 'none';
+    return ticketLineItems.reduce((s,li) => s + li.qty * li.rate, 0);
+  }
   function computeTicketGstAmount(subtotal){
     const pct = parseFloat($('tkGstPct').value) || 0;
     return pct ? Math.round((subtotal ?? computeTicketTotal()) * pct) / 100 : 0;
@@ -5266,7 +5272,7 @@
   function renderMachineBoard(){
     const term = $('mcBoardSearch').value.trim().toLowerCase();
     const dayAgo = Date.now() - 24*60*60*1000;
-    let rows = tickets.filter(t => t.status !== 'cancelled' && (t.status !== 'delivered' || new Date(t.created_at).getTime() >= dayAgo));
+    let rows = tickets.filter(t => t.status !== 'cancelled' && !t.ready_only && (t.status !== 'delivered' || new Date(t.created_at).getTime() >= dayAgo));
     if (term) rows = rows.filter(t => t.ticket_no.toLowerCase().includes(term) || (t.customer_name || '').toLowerCase().includes(term));
 
     const wrap = $('machineBoard');
