@@ -6110,7 +6110,7 @@
         const m = rsOutLog.find(x => x.id === this.dataset.id);
         if (!m) return;
         startSlipWithReadyLines([{ id: m.item_id, code: m.item_code, qty: Number(m.quantity) }], [m.id],
-          '🧾 Making the JT for ' + fmtQty(m.quantity) + ' × ' + m.item_code + ' that went out on ' + fmtDate(m.moved_on) + ' without a slip. Pick the customer and rate, then save — the shelf is not reduced twice.',
+          '🧾 Making the JT for ' + fmtQty(m.quantity) + ' × ' + m.item_code + ' that went out on <b>' + fmtDate(m.moved_on) + '</b> without a slip. Pick the customer and rate, then save — the slip and its bill will be <b>dated ' + fmtDate(m.moved_on) + '</b> (the day it went out), and the shelf is not reduced twice.',
           'Ready Stock that went out on ' + fmtDate(m.moved_on) + ' (entered without a slip)');
       }));
       $('rsLogBody').querySelectorAll('.rs-undo').forEach(b => b.addEventListener('click', async function(){
