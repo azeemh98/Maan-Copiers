@@ -2574,7 +2574,30 @@
         <thead><tr><th>Email</th><th>Username</th><th>Access level</th><th></th></tr></thead>
         <tbody id="teamAccessTableBody"><tr class="empty-row"><td colspan="4">Loading…</td></tr></tbody>
       </table>
-      <div class="hint" style="margin-top:10px;"><b>Remove access</b> locks someone out of MAAN COPIERS (Live and Demo) — use it when a staff member leaves. Their past records stay untouched.</div>
+      <div class="hint" style="margin-top:10px;"><b>Remove access</b> locks someone out of MAAN COPIERS (Live and Demo) — use it when a staff member leaves. Their past records stay untouched.
+        <b>🔑 Temp password</b> gives that person a one-time password; they must choose their own after signing in.</div>
+      <div class="status-msg" id="teamStatus"></div>
+
+      <div style="border-top:1px solid var(--border); margin-top:18px; padding-top:16px;">
+        <h2 style="margin-bottom:6px;">+ Add staff login</h2>
+        <div class="hint" style="margin-bottom:12px;">Creates a login for a new employee (Live and Demo). They sign in with the username and this temporary password, trust their device, then must set their own password.</div>
+        <div class="row2">
+          <div class="field"><label for="nsUsername">Username</label><input type="text" id="nsUsername" maxlength="20" autocomplete="off" placeholder="e.g. rahul" style="text-transform:lowercase;"></div>
+          <div class="field"><label for="nsRole">Access level</label><select id="nsRole">
+            <option value="user">User — everything except Employees / salary</option>
+            <option value="walkin_only">Walk-in Jobs only</option>
+            <option value="operator">Machine Operator</option>
+            <option value="admin">Admin — full access</option></select></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label for="nsPassword">Temporary password</label>
+            <div style="display:flex; gap:8px;"><input type="text" id="nsPassword" autocomplete="off" placeholder="At least 6 characters" style="flex:1;">
+            <button class="btn-sm" id="nsGenBtn" type="button">Generate</button></div></div>
+          <div class="field" style="align-self:end;"><label class="mpw-check" id="nsApproveWrap" style="margin:0 0 10px;"><input type="checkbox" id="nsApprove"> Can approve job slips (like Azad)</label></div>
+        </div>
+        <button class="add-btn save-btn" id="nsCreateBtn"><span>Create login</span><span></span></button>
+        <div class="status-msg" id="nsStatus"></div>
+      </div>
     </section>
 
     <section class="card" id="backupCard" style="display:none;">
@@ -3455,6 +3478,38 @@
     } catch (err){ showStatus(statusEl, err.message || 'Backup failed.', false); }
     finally { this.disabled = false; }
   });
+  // ---- Add staff login (admins): the staff-admin edge function creates the account ----
+  function nsRandomPassword(){
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const a = new Uint32Array(8); crypto.getRandomValues(a);
+    return 'mc' + [...a].map(x => chars[x % chars.length]).join('').slice(0, 6);
+  }
+  $('nsGenBtn').addEventListener('click', () => { $('nsPassword').value = nsRandomPassword(); });
+  $('nsRole').addEventListener('change', function(){ $('nsApproveWrap').style.display = this.value === 'user' ? '' : 'none'; if (this.value !== 'user') $('nsApprove').checked = false; });
+  $('nsCreateBtn').addEventListener('click', async function(){
+    const statusEl = $('nsStatus');
+    if (!requireAdmin(statusEl)) return;
+    const username = $('nsUsername').value.trim().toLowerCase();
+    const role = $('nsRole').value, password = $('nsPassword').value.trim();
+    if (!/^[a-z][a-z0-9._-]{2,19}$/.test(username)){ showStatus(statusEl, 'Username: 3–20 letters or numbers, starting with a letter (e.g. rahul).', false); return; }
+    if (password.length < 6){ showStatus(statusEl, 'Temporary password must be at least 6 characters (or press Generate).', false); return; }
+    if (!window.confirm('Create a login for "' + username + '" as ' + (ROLE_LABEL[role] || role) + '?\n\nTemporary password: ' + password)) return;
+    this.disabled = true;
+    try {
+      const { data, error } = await supabaseClient.functions.invoke('staff-admin', { body: { action: 'create', org_id: currentOrgId, username, role, password, can_approve: $('nsApprove').checked } });
+      let msg = data && data.error;
+      if (error && !msg){ try { const j = await error.context.json(); msg = j && j.error; } catch (_){} msg = msg || error.message; }
+      if (msg) throw new Error(msg);
+      showStatus(statusEl, '✅ Login ' + (data.re_added ? 're-enabled' : 'created') + ' — Username: ' + username + ' · Temporary password: ' + password +
+        '. Tell them both; after signing in they must set their own password.', true);
+      $('nsUsername').value = ''; $('nsPassword').value = ''; $('nsApprove').checked = false;
+      await loadTeamAccess();
+      if (typeof loadLoginAccounts === 'function') await loadLoginAccounts();
+      if (typeof loadProfiles === 'function') loadProfiles();
+    } catch (err){ showStatus(statusEl, err.message || 'Could not create the login.', false); }
+    finally { this.disabled = false; }
+  });
+
   async function loadTeamAccess(){
     const { data, error } = await supabaseClient.rpc('list_org_members', { p_org_id: currentOrgId });
     const tbody = $('teamAccessTableBody');
@@ -3462,9 +3517,24 @@
     teamMembers = data;
     tbody.innerHTML = data.map(m => {
       const opts = Object.keys(ROLE_LABEL).map(r => '<option value="' + r + '"' + (r === m.role ? ' selected' : '') + '>' + ROLE_LABEL[r] + '</option>').join('');
-      const removeBtn = m.user_id === currentUserId ? '' : '<button class="btn-sm team-remove" data-uid="' + m.user_id + '" data-name="' + escHtml(m.username || m.email) + '" style="color:var(--danger);">Remove access</button>';
+      const canTempPw = m.user_id !== currentUserId && m.user_id !== OWNER_ID && (currentUserId === OWNER_ID || m.role !== 'admin');
+      const removeBtn = (canTempPw ? '<button class="btn-sm team-temppw" data-uid="' + m.user_id + '" data-name="' + escHtml(titleCase(m.username || m.email)) + '">🔑 Temp password</button> ' : '') +
+        (m.user_id === currentUserId || m.user_id === OWNER_ID ? '' : '<button class="btn-sm team-remove" data-uid="' + m.user_id + '" data-name="' + escHtml(m.username || m.email) + '" style="color:var(--danger);">Remove access</button>');
       return '<tr><td>' + escHtml(m.email || '—') + '</td><td>' + escHtml(m.username || '—') + '</td><td><select class="team-role-select" data-uid="' + m.user_id + '">' + opts + '</select></td><td>' + removeBtn + '</td></tr>';
     }).join('');
+    tbody.querySelectorAll('.team-temppw').forEach(btn => btn.addEventListener('click', async function(){
+      const statusEl = $('teamStatus');
+      if (!requireAdmin(statusEl)) return;
+      const pw = window.prompt('Temporary password for ' + this.dataset.name + ' (at least 6 characters).\nTell it to them — they must choose their own after signing in:', nsRandomPassword());
+      if (pw === null) return;
+      if (pw.trim().length < 6){ showStatus(statusEl, 'Password must be at least 6 characters.', false); return; }
+      this.disabled = true;
+      const { data, error } = await supabaseClient.rpc('owner_set_temp_password', { p_org_id: currentOrgId, p_password: pw.trim(), p_user_ids: [this.dataset.uid] });
+      this.disabled = false;
+      if (error || !data){ showStatus(statusEl, (error && error.message) || 'Could not set the password for ' + this.dataset.name + '.', false); return; }
+      showStatus(statusEl, '🔑 ' + this.dataset.name + '\'s temporary password is now: ' + pw.trim() + ' — they were signed out and must set their own after signing in.', true);
+      if (typeof loadTrustedDevices === 'function') loadTrustedDevices();
+    }));
     tbody.querySelectorAll('.team-remove').forEach(btn => btn.addEventListener('click', async function(){
       if (!requireAdmin()) return;
       if (!window.confirm('Remove ' + this.dataset.name + "'s access to MAAN COPIERS (Live and Demo)?\n\nThey'll be signed out and can't log in again. Their past records stay as they are.")) return;
