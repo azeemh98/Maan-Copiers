@@ -894,7 +894,18 @@
           </div>
           <div class="row2" id="movEmployeeWrap" style="display:none;">
             <div class="field"><label for="movEmployee">Employee responsible</label><select id="movEmployee"></select></div>
-            <div class="field"><label for="movAmount">Amount to charge (₹)</label><input type="number" id="movAmount" min="0" step="0.01" value="0"></div>
+            <div class="field"><div class="hint" style="margin-top:26px;">The amount below is charged to this employee (taken off their salary).</div></div>
+          </div>
+          <div class="row2" id="movWasteWrap" style="display:none;">
+            <div class="field">
+              <label>Print</label>
+              <div class="pill-toggle" id="movSidesToggle">
+                <button type="button" class="pill active" data-sides="single">Single side</button>
+                <button type="button" class="pill" data-sides="double">Both sides (F&amp;B)</button>
+              </div>
+            </div>
+            <div class="field"><label for="movAmount" id="movAmountLabel">Wastage amount (₹)</label><input type="number" id="movAmount" min="0" step="0.01" value="0">
+              <div class="hint" id="movAmountHint" style="margin-top:4px;"></div></div>
           </div>
           <div class="field">
             <label for="movNote">Note (optional)</label>
@@ -3721,13 +3732,33 @@
       movType = this.dataset.type;
       $('recordBtnLabel').textContent = movType === 'entry' ? 'Record Entry' : 'Record Exit';
       $('movReasonWrap').style.display = movType === 'exit' ? 'block' : 'none';
-      if (movType === 'entry'){ $('movReason').value = 'normal'; $('movEmployeeWrap').style.display = 'none'; }
+      if (movType === 'entry'){ $('movReason').value = 'normal'; $('movEmployeeWrap').style.display = 'none'; $('movWasteWrap').style.display = 'none'; }
       updateMovHint();
     });
   });
   $('movReason').addEventListener('change', function(){
     $('movEmployeeWrap').style.display = this.value === 'employee_error' ? 'grid' : 'none';
+    $('movWasteWrap').style.display = this.value !== 'normal' ? 'grid' : 'none';
+    $('movAmountLabel').textContent = this.value === 'employee_error' ? 'Amount to charge the employee (₹)' : 'Wastage amount (₹)';
+    if (this.value !== 'normal') movSuggestAmount();
   });
+  // Print sides + amount when a Stock Out is logged as wastage (same as the Record Wastage form)
+  let movSides = 'single', movAmountManual = false;
+  function movSetSides(v){ movSides = v; document.querySelectorAll('#movSidesToggle .pill').forEach(b => b.classList.toggle('active', b.dataset.sides === v)); }
+  document.querySelectorAll('#movSidesToggle .pill').forEach(b => b.addEventListener('click', function(){ movSetSides(this.dataset.sides); }));
+  $('movAmount').addEventListener('input', () => { movAmountManual = true; });
+  async function movSuggestAmount(){
+    if ($('movReason').value === 'normal') return;
+    const m = materials.find(x => x.material_id === $('movMaterial').value), qty = parseFloat($('movQty').value) || 0, hint = $('movAmountHint');
+    if (!m){ hint.textContent = ''; return; }
+    const rate = await lastPurchaseRate(m.material_id);
+    if (!rate){ hint.textContent = 'No purchase rate on record for this item — type the amount.'; return; }
+    const val = Math.round(rate * qty * 100) / 100;
+    hint.textContent = 'Last bought at ' + fmtMoney(rate) + ' per ' + m.unit + (qty ? ' → ' + fmtQty(qty) + ' ' + m.unit + ' ≈ ' + fmtMoney(val) : '');
+    if (!movAmountManual) $('movAmount').value = val;
+  }
+  $('movQty').addEventListener('input', movSuggestAmount);
+  $('movMaterial').addEventListener('change', () => { movAmountManual = false; movSuggestAmount(); });
 
   function renderMaterialSelect(){
     const sel = $('movMaterial');
@@ -3770,7 +3801,7 @@
     const isWastage = reason !== 'normal';
     const employeeId = reason === 'employee_error' ? $('movEmployee').value : null;
     if (reason === 'employee_error' && !employeeId){ showStatus(statusEl, 'Choose which employee is responsible.', false); return; }
-    const amount = reason === 'employee_error' ? (parseFloat($('movAmount').value) || 0) : 0;
+    const amount = isWastage ? Math.max(0, parseFloat($('movAmount').value) || 0) : 0;
     const txnDate = $('movDate').value || todayISO();
     this.disabled = true;
     try {
@@ -3786,7 +3817,7 @@
         const { error: wErr } = await supabaseClient.from('wastage_records').insert({
           org_id: currentOrgId, material_id: m.material_id, quantity: qty, reason,
           employee_id: employeeId, amount, wastage_date: txnDate, note: $('movNote').value.trim() || null,
-          movement_id: mvRow.id, created_by: currentUserId
+          movement_id: mvRow.id, created_by: currentUserId, print_sides: movSides
         });
         if (wErr) throw wErr;
       }
@@ -3794,6 +3825,7 @@
       showStatus(statusEl, (movType === 'entry' ? 'Entry' : 'Exit') + ' recorded — ' + fmtQty(qty) + ' ' + m.unit + (isWastage ? ' (logged as wastage).' : '.'), true);
       $('movNote').value = ''; $('movQty').value = 1; $('movDate').value = todayISO();
       $('movReason').value = 'normal'; $('movAmount').value = 0; $('movEmployeeWrap').style.display = 'none';
+      $('movWasteWrap').style.display = 'none'; $('movAmountHint').textContent = ''; movAmountManual = false; movSetSides('single');
       await refreshStockPanel();
     } catch (err){ showStatus(statusEl, err.message || 'Could not record movement.', false); }
     finally { this.disabled = false; }
@@ -3932,6 +3964,7 @@
     }));
     tbody.querySelectorAll('.quick-wastage').forEach(btn => btn.addEventListener('click', function(){
       $('wsMaterial').value = this.dataset.id;
+      $('wsMaterial').dispatchEvent(new Event('change'));
       updateWastageHint();
       $('wsMaterial').scrollIntoView({ behavior:'smooth', block:'center' });
       $('wsQty').focus();
@@ -8943,6 +8976,15 @@
   // Print sides + wastage amount on the Stock-tab "Record Wastage" form
   let wastageSides = 'single', wsAmountManual = false;
   const wsLastRate = {};
+  async function lastPurchaseRate(materialId){
+    if (!(materialId in wsLastRate)){
+      const { data } = await supabaseClient.from('invoice_items').select('rate, invoices!inner(type, invoice_date, status)')
+        .eq('material_id', materialId).eq('invoices.type', 'purchase').neq('invoices.status', 'cancelled').limit(200);
+      const latest = (data || []).filter(x => Number(x.rate) > 0).sort((a, b) => String(b.invoices.invoice_date).localeCompare(String(a.invoices.invoice_date)))[0];
+      wsLastRate[materialId] = latest ? Number(latest.rate) : null;
+    }
+    return wsLastRate[materialId];
+  }
   function wsSetSides(v){
     wastageSides = v;
     document.querySelectorAll('#wsSidesToggle .pill').forEach(b => b.classList.toggle('active', b.dataset.sides === v));
@@ -8952,13 +8994,7 @@
   async function wsSuggestAmount(){
     const m = selectedWastageMaterial(), qty = parseFloat($('wsQty').value) || 0, hint = $('wsAmountHint');
     if (!m){ hint.textContent = ''; return; }
-    if (!(m.material_id in wsLastRate)){
-      const { data } = await supabaseClient.from('invoice_items').select('rate, invoices!inner(type, invoice_date, status)')
-        .eq('material_id', m.material_id).eq('invoices.type', 'purchase').neq('invoices.status', 'cancelled').limit(200);
-      const latest = (data || []).filter(x => Number(x.rate) > 0).sort((a, b) => String(b.invoices.invoice_date).localeCompare(String(a.invoices.invoice_date)))[0];
-      wsLastRate[m.material_id] = latest ? Number(latest.rate) : null;
-    }
-    const rate = wsLastRate[m.material_id];
+    const rate = await lastPurchaseRate(m.material_id);
     if (!rate){ hint.textContent = 'No purchase rate on record for this item — type the amount.'; return; }
     const val = Math.round(rate * qty * 100) / 100;
     hint.textContent = 'Last bought at ' + fmtMoney(rate) + ' per ' + m.unit + (qty ? ' → ' + fmtQty(qty) + ' ' + m.unit + ' ≈ ' + fmtMoney(val) : '');
