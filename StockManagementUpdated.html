@@ -2689,6 +2689,11 @@
   <div class="jd-head"><h3 id="jdTitle">Job slip</h3><span id="jdBadges"></span><button class="jd-x" id="jdClose" title="Close">✕</button></div>
   <div class="jd-body" id="jdBody">Loading…</div>
 </div>
+<div class="no-print jd-backdrop" id="pfBackdrop"></div>
+<div class="no-print jd-panel" id="pfPanel" role="dialog" aria-modal="true" aria-labelledby="pfTitle" style="width:620px;">
+  <div class="jd-head"><h3 id="pfTitle">Fix payment</h3><button class="jd-x" id="pfClose" title="Close">✕</button></div>
+  <div class="jd-body" id="pfBody">Loading…</div>
+</div>
 <div class="no-print cpw-backdrop" id="cpwBackdrop"></div>
 <div class="no-print cpw-panel" id="changePasswordPanel">
   <div class="cpw-head"><span>Change Password</span><button id="closeChangePassword">✕</button></div>
@@ -5083,6 +5088,7 @@
             (isTicketApprover ? '<button class="tk-edit" data-id="' + t.id + '" title="Verify / edit ticket">✎</button>' : '') +
             (!isWalkinOnly ? '<button class="tk-costs" data-id="' + t.id + '" title="Log costs (materials/outsourcing) against this job">💰</button>' : '') +
             (t.payment_status !== 'paid' && !isWalkinOnly ? '<button class="tk-pay" data-id="' + t.id + '" title="Mark paid">₹</button>' : '') +
+            (isAdmin && (t.payment_status === 'paid' || Number(t.amount_paid) > 0) ? '<button class="tk-payfix" data-id="' + t.id + '" title="Fix payment — marked paid by mistake / wrong amount (admin)">↩₹</button>' : '') +
             (isTicketApprover ? '<button class="tk-delete danger" data-id="' + t.id + '" title="Delete ticket">✕</button>' : '') +
           '</div></td></tr>';
       });
@@ -5139,6 +5145,7 @@
       const t = currentlyRenderedTickets.get(this.dataset.id);
       if (t) openTicketCosts(t);
     }));
+    tbody.querySelectorAll('.tk-payfix').forEach(btn => btn.addEventListener('click', function(){ openPayFix(this.dataset.id); }));
     tbody.querySelectorAll('.tk-pay').forEach(btn => btn.addEventListener('click', async function(){
       const t = currentlyRenderedTickets.get(this.dataset.id);
       await markTicketPaid(t);
@@ -5332,6 +5339,84 @@
     loadReadyInvoiceDues(rows.filter(t => t.status === 'ready'));
   }
 
+  // ---- Fix a payment (admins): wrong amount, or marked paid by mistake ----
+  function closePayFix(){ $('pfPanel').classList.remove('show'); $('pfBackdrop').classList.remove('show'); }
+  $('pfClose').addEventListener('click', closePayFix);
+  $('pfBackdrop').addEventListener('click', closePayFix);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('pfPanel').classList.contains('show')) closePayFix(); });
+  async function afterPaymentFix(){
+    await Promise.all([ loadPayments(), loadPartiesAndBalances(), loadInvoices(), loadPaymentCharts(), loadTickets(), loadPaymentModeLedger(), loadOverdue() ]);
+    renderPaymentsTable(); renderPartiesTable(); renderOutstandingSummary(); renderInvoicesTable(); renderPaymentCharts();
+    renderTicketsTable(); renderTicketStats(); renderMachineBoard();
+  }
+  async function openPayFix(ticketId){
+    if (!isAdmin){ alert('Only an admin can change a payment.'); return; }
+    $('pfPanel').classList.add('show'); $('pfBackdrop').classList.add('show');
+    $('pfBody').innerHTML = '<div class="hint">Loading…</div>';
+    const { data: t } = await supabaseClient.from('job_tickets').select('*').eq('id', ticketId).single();
+    if (!t){ $('pfBody').innerHTML = '<div class="hint">Could not load this slip.</div>'; return; }
+    let inv = null, pays = [];
+    if (t.invoice_id){
+      const [{ data: i }, { data: ps }] = await Promise.all([
+        supabaseClient.from('invoices').select('id, invoice_no, grand_total, amount_paid, status').eq('id', t.invoice_id).maybeSingle(),
+        supabaseClient.from('payments').select('*').eq('invoice_id', t.invoice_id).order('payment_date').order('created_at')
+      ]);
+      inv = i; pays = ps || [];
+    }
+    const total = ticketGrandTotal(t), paid = pays.reduce((s, p) => s + Number(p.amount), 0);
+    $('pfTitle').textContent = '↩₹ Fix payment — ' + t.ticket_no;
+    let html = '<div class="jd-grid">' +
+      '<div><div class="k">Customer</div><div class="v">' + escHtml(t.customer_name || 'Walk-in') + '</div></div>' +
+      '<div><div class="k">Bill</div><div class="v">' + escHtml(inv ? inv.invoice_no : '—') + '</div></div>' +
+      '<div><div class="k">Total</div><div class="v">' + fmtMoney(total) + '</div></div>' +
+      '<div><div class="k">Paid</div><div class="v">' + fmtMoney(paid) + ' · <span style="color:' + (total - paid > 0.005 ? 'var(--danger)' : 'var(--ok)') + ';">due ' + fmtMoney(Math.max(0, total - paid)) + '</span></div></div></div>';
+    html += '<div class="jd-sec">Payments on this slip\'s bill</div>';
+    if (pays.length){
+      html += '<table class="jd-table"><thead><tr><th>Date</th><th>Mode</th><th>Note</th><th class="num">Amount (₹)</th><th></th></tr></thead><tbody>' +
+        pays.map(p => '<tr data-id="' + p.id + '"><td>' + fmtDate(p.payment_date) + '</td><td>' + escHtml(p.mode || '—') + '</td>' +
+          '<td style="font-size:12px;">' + escHtml(p.note || '—') + '</td>' +
+          '<td class="num"><input type="number" class="pf-amt" min="0.01" step="0.01" value="' + Number(p.amount) + '" style="width:100px; text-align:right;"></td>' +
+          '<td style="white-space:nowrap;"><button class="btn-sm pf-save">Save</button> <button class="btn-sm pf-del" style="color:var(--danger);" title="Delete this payment">✕</button></td></tr>').join('') +
+        '</tbody></table>';
+    } else {
+      html += '<div class="hint">' + (t.payment_status === 'paid' ? 'This slip shows PAID but has no payment behind it — press the button below to set it back to unpaid.' : 'No payments recorded.') + '</div>';
+    }
+    html += '<div class="jd-actions"><button class="btn-sm" id="pfUnpaid" style="color:var(--danger);">↩ Mark fully unpaid' + (pays.length ? ' (remove all ' + pays.length + ' payment' + (pays.length === 1 ? '' : 's') + ')' : '') + '</button>' +
+      '<button class="btn-sm" id="pfDone">Close</button></div><div class="status-msg" id="pfStatus"></div>' +
+      '<div class="hint" style="margin-top:8px;">Changes update the bill, the slip, the customer\'s balance and cash reports straight away. An edited amount keeps a note of the old amount.</div>';
+    $('pfBody').innerHTML = html;
+    const statusEl = () => $('pfStatus');
+    $('pfDone').addEventListener('click', closePayFix);
+    $('pfBody').querySelectorAll('.pf-save').forEach(b => b.addEventListener('click', async function(){
+      const tr = this.closest('tr'), p = pays.find(x => x.id === tr.dataset.id), v = parseFloat(tr.querySelector('.pf-amt').value);
+      if (!(v > 0)){ showStatus(statusEl(), 'Enter an amount more than 0, or use ✕ to delete the payment.', false); return; }
+      if (Math.abs(v - Number(p.amount)) < 0.005) return;
+      if (!window.confirm('Change this payment from ' + fmtMoney(p.amount) + ' to ' + fmtMoney(v) + '?')) return;
+      this.disabled = true;
+      const { error } = await supabaseClient.rpc('admin_set_payment_amount', { p_payment_id: p.id, p_amount: v });
+      if (error){ showStatus(statusEl(), error.message, false); this.disabled = false; return; }
+      await afterPaymentFix(); await openPayFix(ticketId);
+      showStatus($('pfStatus'), 'Payment changed to ' + fmtMoney(v) + '.', true);
+    }));
+    $('pfBody').querySelectorAll('.pf-del').forEach(b => b.addEventListener('click', async function(){
+      const p = pays.find(x => x.id === this.closest('tr').dataset.id);
+      if (!window.confirm('Delete the ' + fmtMoney(p.amount) + ' ' + (p.mode || '') + ' payment of ' + fmtDate(p.payment_date) + '?\n\nThis cannot be undone.')) return;
+      this.disabled = true;
+      const { error } = await supabaseClient.rpc('admin_delete_payment', { p_payment_id: p.id });
+      if (error){ showStatus(statusEl(), error.message, false); this.disabled = false; return; }
+      await afterPaymentFix(); await openPayFix(ticketId);
+      showStatus($('pfStatus'), 'Payment deleted.', true);
+    }));
+    $('pfUnpaid').addEventListener('click', async function(){
+      if (!window.confirm('Mark ' + t.ticket_no + ' fully UNPAID?' + (pays.length ? '\n\nAll ' + pays.length + ' payment' + (pays.length === 1 ? '' : 's') + ' (' + fmtMoney(paid) + ') on its bill will be deleted. This cannot be undone.' : ''))) return;
+      this.disabled = true;
+      const { error } = await supabaseClient.rpc('admin_mark_ticket_unpaid', { p_ticket_id: t.id });
+      if (error){ showStatus(statusEl(), error.message, false); this.disabled = false; return; }
+      await afterPaymentFix(); await openPayFix(ticketId);
+      showStatus($('pfStatus'), t.ticket_no + ' is unpaid again.', true);
+    });
+  }
+
   // ---- Job slip details pop-up: customer, machine, every line with its material, money, history ----
   function closeJobDetails(){ $('jdPanel').classList.remove('show'); $('jdBackdrop').classList.remove('show'); }
   $('jdClose').addEventListener('click', closeJobDetails);
@@ -5413,9 +5498,13 @@
       (paid ? '<div><span>Paid / advance</span><span>' + fmtMoney(paid) + '</span></div>' : '') +
       '<div class="' + (due ? 'due' : '') + '"><span>Balance due</span><span>' + fmtMoney(due) + '</span></div></div>';
 
-    html += '<div class="jd-actions"><button class="btn-sm" id="jdPrint">🖨 Print slip</button><button class="btn-sm" id="jdClose2">Close</button></div>';
+    const canFixPay = isAdmin && (paid > 0 || t.payment_status === 'paid');
+    html += '<div class="jd-actions"><button class="btn-sm" id="jdPrint">🖨 Print slip</button>' +
+      (canFixPay ? '<button class="btn-sm" id="jdPayFix" style="color:var(--danger);">↩₹ Fix payment</button>' : '') +
+      '<button class="btn-sm" id="jdClose2">Close</button></div>';
     $('jdBody').innerHTML = html;
     $('jdClose2').addEventListener('click', closeJobDetails);
+    if (canFixPay) $('jdPayFix').addEventListener('click', () => { closeJobDetails(); openPayFix(t.id); });
     $('jdPrint').addEventListener('click', () => { closeJobDetails(); openTicketPrintPreview(t, items); });
   }
 
