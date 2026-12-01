@@ -1161,7 +1161,18 @@
           </div>
           <div class="row2" id="wsEmployeeWrap" style="display:none;">
             <div class="field"><label for="wsEmployee">Employee responsible</label><select id="wsEmployee"></select></div>
-            <div class="field"><label for="wsAmount">Amount to charge (₹)</label><input type="number" id="wsAmount" min="0" step="0.01" value="0"></div>
+            <div class="field"><div class="hint" style="margin-top:26px;">The amount below is charged to this employee (taken off their salary).</div></div>
+          </div>
+          <div class="row2">
+            <div class="field">
+              <label>Print</label>
+              <div class="pill-toggle" id="wsSidesToggle">
+                <button type="button" class="pill active" data-sides="single">Single side</button>
+                <button type="button" class="pill" data-sides="double">Both sides (F&amp;B)</button>
+              </div>
+            </div>
+            <div class="field"><label for="wsAmount" id="wsAmountLabel">Wastage amount (₹)</label><input type="number" id="wsAmount" min="0" step="0.01" value="0">
+              <div class="hint" id="wsAmountHint" style="margin-top:4px;"></div></div>
           </div>
           <div class="row2">
             <div class="field"><label for="wsDate">Date</label><input type="date" id="wsDate"></div>
@@ -1184,8 +1195,8 @@
             <button class="cat-tab" data-wreason="employee_error">By Employee</button>
           </div>
           <table class="data-table">
-            <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Reason</th><th>Employee</th><th>Amount</th><th></th></tr></thead>
-            <tbody id="wastageTableBody"><tr class="empty-row"><td colspan="7">Loading…</td></tr></tbody>
+            <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Print</th><th>Reason</th><th>Employee</th><th>Amount</th><th></th></tr></thead>
+            <tbody id="wastageTableBody"><tr class="empty-row"><td colspan="8">Loading…</td></tr></tbody>
           </table>
         </section>
 
@@ -8843,7 +8854,7 @@
     if (!qty || qty <= 0){ showStatus(statusEl, 'Enter a quantity greater than 0.', false); return; }
     const employeeId = wastageReason === 'employee_error' ? $('wsEmployee').value : null;
     if (wastageReason === 'employee_error' && !employeeId){ showStatus(statusEl, 'Choose which employee is responsible.', false); return; }
-    const amount = wastageReason === 'employee_error' ? (parseFloat($('wsAmount').value) || 0) : 0;
+    const amount = Math.max(0, parseFloat($('wsAmount').value) || 0);
     const wDate = $('wsDate').value || todayISO();
     this.disabled = true;
     try {
@@ -8857,12 +8868,13 @@
       const { error: wErr } = await supabaseClient.from('wastage_records').insert({
         org_id: currentOrgId, material_id: m.material_id, quantity: qty, reason: wastageReason,
         employee_id: employeeId, amount, wastage_date: wDate, note: $('wsNote').value.trim() || null,
-        movement_id: mvRow.id, created_by: currentUserId
+        movement_id: mvRow.id, created_by: currentUserId, print_sides: wastageSides
       });
       if (wErr) throw wErr;
 
-      showStatus(statusEl, 'Wastage recorded — ' + fmtQty(qty) + ' ' + m.unit + ' of ' + m.name + '.', true);
+      showStatus(statusEl, 'Wastage recorded — ' + fmtQty(qty) + ' ' + m.unit + ' of ' + m.name + (wastageSides === 'double' ? ' (both sides)' : ' (single side)') + (amount ? ' · ' + fmtMoney(amount) : '') + '.', true);
       $('wsQty').value = 1; $('wsNote').value = ''; $('wsAmount').value = 0; $('wsDate').value = todayISO();
+      wsAmountManual = false; wsSetSides('single'); wsSuggestAmount();
       await Promise.all([ refreshStockPanel(), refreshEmployeesPanel() ]);
       if ($('salEmployee').value) loadSalarySummary();
     } catch (err){ showStatus(statusEl, err.message || 'Could not record wastage.', false); }
@@ -8870,6 +8882,36 @@
   });
 
   const WASTAGE_REASON_LABEL = { machine_error:'Printing Error by Machine', process_error:'Print, Cut, Lamination Error', employee_error:'By Employee' };
+
+  // Print sides + wastage amount on the Stock-tab "Record Wastage" form
+  let wastageSides = 'single', wsAmountManual = false;
+  const wsLastRate = {};
+  function wsSetSides(v){
+    wastageSides = v;
+    document.querySelectorAll('#wsSidesToggle .pill').forEach(b => b.classList.toggle('active', b.dataset.sides === v));
+  }
+  document.querySelectorAll('#wsSidesToggle .pill').forEach(b => b.addEventListener('click', function(){ wsSetSides(this.dataset.sides); }));
+  $('wsAmount').addEventListener('input', () => { wsAmountManual = true; });
+  async function wsSuggestAmount(){
+    const m = selectedWastageMaterial(), qty = parseFloat($('wsQty').value) || 0, hint = $('wsAmountHint');
+    if (!m){ hint.textContent = ''; return; }
+    if (!(m.material_id in wsLastRate)){
+      const { data } = await supabaseClient.from('invoice_items').select('rate, invoices!inner(type, invoice_date, status)')
+        .eq('material_id', m.material_id).eq('invoices.type', 'purchase').neq('invoices.status', 'cancelled').limit(200);
+      const latest = (data || []).filter(x => Number(x.rate) > 0).sort((a, b) => String(b.invoices.invoice_date).localeCompare(String(a.invoices.invoice_date)))[0];
+      wsLastRate[m.material_id] = latest ? Number(latest.rate) : null;
+    }
+    const rate = wsLastRate[m.material_id];
+    if (!rate){ hint.textContent = 'No purchase rate on record for this item — type the amount.'; return; }
+    const val = Math.round(rate * qty * 100) / 100;
+    hint.textContent = 'Last bought at ' + fmtMoney(rate) + ' per ' + m.unit + (qty ? ' → ' + fmtQty(qty) + ' ' + m.unit + ' ≈ ' + fmtMoney(val) : '');
+    if (!wsAmountManual) $('wsAmount').value = val;
+  }
+  $('wsQty').addEventListener('input', wsSuggestAmount);
+  document.querySelectorAll('#wsReasonToggle .pill').forEach(b => b.addEventListener('click', () => {
+    $('wsAmountLabel').textContent = wastageReason === 'employee_error' ? 'Amount to charge the employee (₹)' : 'Wastage amount (₹)';
+  }));
+  $('wsMaterial').addEventListener('change', () => { wsAmountManual = false; wsSuggestAmount(); });
 
   async function loadWastageRecords(){
     const { data, error } = await supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category), employees(name)').eq('org_id', currentOrgId).order('wastage_date', { ascending:false }).limit(200);
@@ -8890,11 +8932,12 @@
     if (wastageReasonFilter !== 'all') rows = rows.filter(w => w.reason === wastageReasonFilter);
     if (term) rows = rows.filter(w => (w.stock_materials?.name || '').toLowerCase().includes(term) || (w.employees?.name || '').toLowerCase().includes(term));
     const tbody = $('wastageTableBody');
-    if (rows.length === 0){ tbody.innerHTML = '<tr class="empty-row"><td colspan="7">No wastage recorded yet.</td></tr>'; return; }
+    if (rows.length === 0){ tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No wastage recorded yet.</td></tr>'; return; }
     tbody.innerHTML = rows.map(w => {
       const mat = w.stock_materials || { name:'Unknown', unit:'unit' };
       const delBtn = isAdmin ? '<button class="ws-del danger" data-id="' + w.id + '" title="Delete">✕</button>' : '';
       return '<tr><td>' + fmtDate(w.wastage_date) + '</td><td class="item-name">' + mat.name + '</td><td>' + fmtQty(w.quantity) + ' ' + mat.unit + '</td>' +
+        '<td>' + (w.print_sides === 'double' ? 'Both sides' : (w.print_sides === 'single' ? 'Single side' : '—')) + '</td>' +
         '<td>' + WASTAGE_REASON_LABEL[w.reason] + '</td><td>' + (w.employees?.name || '—') + '</td><td>' + (w.amount > 0 ? fmtMoney(w.amount) : '—') + '</td>' +
         '<td><div class="row-actions">' + delBtn + '</div></td></tr>';
     }).join('');
