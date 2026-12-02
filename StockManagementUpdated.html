@@ -397,6 +397,7 @@
      user regardless of role, since role gating hides most of Settings (where account stuff
      normally lives) for walkin-only/operator accounts. */
   .cpw-backdrop{ position:fixed; inset:0; background:rgba(15,37,64,0.4); z-index:800; display:none; }
+  #panel-invoices.show-expenses > :not(.pill-toggle):not(#expensesView){ display:none !important; }
   /* Job slip details pop-up (Machine board) */
   .board-card.bc-open{ cursor:pointer; }
   .board-card.bc-open:hover{ border-color:var(--accent); }
@@ -2055,10 +2056,63 @@
 
   <!-- ============ SALES & PURCHASES (INVOICES) ============ -->
   <section class="section-panel" id="panel-invoices">
-    <div class="pill-toggle" style="max-width:420px; margin-bottom:20px;">
+    <div class="pill-toggle" style="max-width:560px; margin-bottom:20px;">
       <button type="button" class="pill active" data-v="sale" id="invTypeSale">Sales</button>
       <button type="button" class="pill" data-v="purchase" id="invTypePurchase">Purchases</button>
       <button type="button" class="pill" data-v="estimate" id="invTypeEstimate">Estimates</button>
+      <button type="button" class="pill" data-v="expense" id="invTypeExpense">Expenses</button>
+    </div>
+
+    <!-- Shop expenses: rent, electricity, porter, outside printing... (the same records as Payments → Log an Expense) -->
+    <div id="expensesView" style="display:none;">
+      <section class="card">
+        <h2 id="exvFormTitle">New Expense</h2>
+        <datalist id="exvCatList"></datalist>
+        <div class="row3">
+          <div class="field"><label for="exvCategory">Category</label><input type="text" id="exvCategory" list="exvCatList" placeholder="e.g. Rent, Electricity, Porter"></div>
+          <div class="field"><label for="exvAmount">Amount (₹)</label><input type="number" id="exvAmount" min="0.01" step="0.01"></div>
+          <div class="field"><label for="exvDate">Date</label><input type="date" id="exvDate"></div>
+        </div>
+        <div class="row3">
+          <div class="field"><label for="exvMode">Paid via</label>
+            <select id="exvMode"><option value="cash">Cash</option><option value="bank">Bank Transfer</option><option value="upi">UPI</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
+          <div class="field"><label for="exvPaidTo">Paid to (optional)</label><input type="text" id="exvPaidTo" maxlength="120" placeholder="e.g. landlord, electrician, porter name"></div>
+          <div class="field"><label for="exvNote">Note (optional)</label><input type="text" id="exvNote" maxlength="300" placeholder="What it was for"></div>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button class="add-btn save-btn" id="exvSaveBtn" style="margin:0;"><span id="exvSaveLabel">Save Expense</span><span></span></button>
+          <button class="btn-sm" id="exvCancelBtn" style="display:none;">Cancel edit</button>
+        </div>
+        <div class="status-msg" id="exvStatus"></div>
+      </section>
+
+      <section class="card">
+        <div class="table-head-row">
+          <h2>Expenses</h2>
+          <button class="export-btn" id="exvExportBtn">⭳ Export to Excel</button>
+        </div>
+        <div class="row4">
+          <div class="field"><label for="exvFrom">From</label><input type="date" id="exvFrom"></div>
+          <div class="field"><label for="exvTo">To</label><input type="date" id="exvTo"></div>
+          <div class="field"><label for="exvCatFilter">Category</label><select id="exvCatFilter"><option value="">All categories</option></select></div>
+          <div class="field"><label for="exvSearch">Search</label><input type="text" id="exvSearch" placeholder="Category, paid to, note…"></div>
+        </div>
+        <div class="stats-row">
+          <div class="stat-card danger"><div class="s-label">Total spent</div><div class="s-val" id="exvTotal">—</div></div>
+          <div class="stat-card"><div class="s-label">Entries</div><div class="s-val" id="exvCount">—</div></div>
+          <div class="stat-card"><div class="s-label">Cash / non-cash</div><div class="s-val" id="exvCash" style="font-size:18px;">—</div></div>
+          <div class="stat-card"><div class="s-label">Biggest category</div><div class="s-val" id="exvTop" style="font-size:18px;">—</div></div>
+        </div>
+        <div class="table-scroll"><table class="data-table">
+          <thead><tr><th>Date</th><th>Category</th><th>Paid to</th><th>Note</th><th>Paid via</th><th style="text-align:right;">Amount</th><th>By</th><th></th></tr></thead>
+          <tbody id="exvRows"><tr class="empty-row"><td colspan="8">Loading…</td></tr></tbody>
+        </table></div>
+        <h2 style="margin-top:20px;">By category</h2>
+        <div class="table-scroll"><table class="data-table">
+          <thead><tr><th>Category</th><th style="text-align:right;">Entries</th><th style="text-align:right;">Amount</th><th style="text-align:right;">Share</th></tr></thead>
+          <tbody id="exvByCat"></tbody>
+        </table></div>
+      </section>
     </div>
 
     <section class="card">
@@ -10100,7 +10154,11 @@
   $('invTypeSale').addEventListener('click', () => setInvType('sale'));
   $('invTypePurchase').addEventListener('click', () => setInvType('purchase'));
   $('invTypeEstimate').addEventListener('click', () => setInvType('estimate'));
+  $('invTypeExpense').addEventListener('click', showExpensesView);
   function setInvType(t){
+    $('panel-invoices').classList.remove('show-expenses');
+    $('expensesView').style.display = 'none';
+    $('invTypeExpense').classList.remove('active');
     invType = t;
     $('invTypeSale').classList.toggle('active', t === 'sale');
     $('invTypePurchase').classList.toggle('active', t === 'purchase');
@@ -10982,6 +11040,131 @@
       renderTicketsTable(); renderTicketStats(); renderMachineBoard();
     }));
   }
+
+  // ---- Expenses tab in Sales & Purchases: full list, filters, totals; admins edit / delete ----
+  let exvRows = [], exvEditingId = null, exvLoaded = false;
+  $('exvDate').value = todayISO();
+  (function(){ const d = new Date(); $('exvFrom').value = toISODateLocal(new Date(d.getFullYear(), d.getMonth(), 1)); $('exvTo').value = todayISO(); })();
+  function showExpensesView(){
+    ['invTypeSale', 'invTypePurchase', 'invTypeEstimate'].forEach(id => $(id).classList.remove('active'));
+    $('invTypeExpense').classList.add('active');
+    $('panel-invoices').classList.add('show-expenses');
+    $('expensesView').style.display = '';
+    loadExpensesView();
+  }
+  async function loadExpensesView(){
+    const from = $('exvFrom').value || '2000-01-01', to = $('exvTo').value || todayISO();
+    $('exvRows').innerHTML = '<tr class="empty-row"><td colspan="8">Loading…</td></tr>';
+    const res = await fetchAllPages(() => supabaseClient.from('expenses').select('*').eq('org_id', currentOrgId)
+      .gte('expense_date', from).lte('expense_date', to).order('expense_date', { ascending: false }).order('created_at', { ascending: false }).order('id'));
+    exvRows = res && !res.error ? (res.data || []) : [];
+    exvLoaded = true;
+    // category suggestions from everything ever logged in this period + the recent list
+    const cats = [...new Set(exvRows.concat(expenses || []).map(e => (e.category || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    $('exvCatList').innerHTML = cats.map(c => '<option value="' + escHtml(c) + '"></option>').join('');
+    const sel = $('exvCatFilter'), prev = sel.value;
+    sel.innerHTML = '<option value="">All categories</option>' + cats.map(c => '<option value="' + escHtml(c) + '">' + escHtml(c) + '</option>').join('');
+    sel.value = cats.includes(prev) ? prev : '';
+    renderExpensesView();
+  }
+  function exvFiltered(){
+    const cat = $('exvCatFilter').value, term = $('exvSearch').value.trim().toLowerCase();
+    return exvRows.filter(e => (!cat || (e.category || '').trim() === cat) &&
+      (!term || [e.category, e.paid_to, e.note].some(v => (v || '').toLowerCase().includes(term))));
+  }
+  function renderExpensesView(){
+    const rows = exvFiltered();
+    const total = rows.reduce((s, e) => s + Number(e.amount), 0);
+    const cash = rows.filter(e => (e.mode || 'cash') === 'cash').reduce((s, e) => s + Number(e.amount), 0);
+    const byCat = new Map();
+    rows.forEach(e => { const k = (e.category || '—').trim(); const x = byCat.get(k) || { n: 0, amt: 0 }; x.n++; x.amt += Number(e.amount); byCat.set(k, x); });
+    const cats = [...byCat].sort((a, b) => b[1].amt - a[1].amt);
+    $('exvTotal').textContent = fmtMoney0(total);
+    $('exvCount').textContent = fmtQty(rows.length);
+    $('exvCash').textContent = rows.length ? fmtMoney0(cash) + ' / ' + fmtMoney0(total - cash) : '—';
+    $('exvTop').textContent = cats.length ? cats[0][0] + ' · ' + fmtMoney0(cats[0][1].amt) : '—';
+    $('exvRows').innerHTML = rows.length ? rows.map(e => '<tr><td>' + fmtDate(e.expense_date) + '</td><td class="item-name">' + escHtml(e.category) + '</td>' +
+        '<td>' + escHtml(e.paid_to || '—') + '</td><td>' + escHtml(e.note || '—') + '</td>' +
+        '<td><span class="status-badge inactive">' + escHtml(EMP_PAY_MODE_LABEL[e.mode] || 'Cash') + '</span></td>' +
+        '<td style="text-align:right; font-weight:700;">' + fmtMoney(e.amount) + '</td>' +
+        '<td>' + escHtml(staffName(e.created_by) || '—') + '</td>' +
+        '<td>' + (isAdmin ? '<div class="row-actions"><button class="exv-edit" data-id="' + e.id + '" title="Edit (admin)">✎</button><button class="exv-del danger" data-id="' + e.id + '" title="Delete (admin)">✕</button></div>' : '') + '</td></tr>').join('') +
+        '<tr><td colspan="5" style="text-align:right; font-weight:700;">Total</td><td style="text-align:right; font-weight:800;">' + fmtMoney(total) + '</td><td colspan="2"></td></tr>'
+      : '<tr class="empty-row"><td colspan="8">' + (exvRows.length ? 'Nothing matches the filters.' : 'No expenses in this period.') + '</td></tr>';
+    $('exvByCat').innerHTML = cats.length ? cats.map(([k, x]) => '<tr><td class="item-name">' + escHtml(k) + '</td><td style="text-align:right;">' + x.n + '</td><td style="text-align:right; font-weight:700;">' + fmtMoney(x.amt) + '</td>' +
+        '<td style="text-align:right;">' + (total ? (x.amt * 100 / total).toFixed(1) + '%' : '—') + '</td></tr>').join('')
+      : '<tr class="empty-row"><td colspan="4">—</td></tr>';
+    $('exvRows').querySelectorAll('.exv-edit').forEach(b => b.addEventListener('click', function(){ const e = exvRows.find(x => x.id === this.dataset.id); if (e) exvStartEdit(e); }));
+    $('exvRows').querySelectorAll('.exv-del').forEach(b => b.addEventListener('click', async function(){
+      const e = exvRows.find(x => x.id === this.dataset.id);
+      if (!e || !requireAdmin($('exvStatus'))) return;
+      if (!window.confirm('Delete this expense?\n\n' + e.category + ' · ' + fmtMoney(e.amount) + ' · ' + fmtDate(e.expense_date) + '\n\nThis cannot be undone.')) return;
+      this.disabled = true;
+      const { error } = await supabaseClient.from('expenses').delete().eq('id', e.id);
+      if (error){ alert(error.message); this.disabled = false; return; }
+      if (exvEditingId === e.id) exvEndEdit();
+      await afterExpenseChange();
+      showStatus($('exvStatus'), 'Expense deleted.', true);
+    }));
+  }
+  ['exvFrom', 'exvTo'].forEach(id => $(id).addEventListener('change', loadExpensesView));
+  $('exvCatFilter').addEventListener('change', renderExpensesView);
+  $('exvSearch').addEventListener('input', renderExpensesView);
+  function exvStartEdit(e){
+    if (!isAdmin){ alert('Only an admin can edit an expense.'); return; }
+    exvEditingId = e.id;
+    $('exvCategory').value = e.category || ''; $('exvAmount').value = Number(e.amount); $('exvDate').value = e.expense_date;
+    $('exvMode').value = e.mode || 'cash'; $('exvPaidTo').value = e.paid_to || ''; $('exvNote').value = e.note || '';
+    $('exvFormTitle').textContent = '✎ Edit Expense — ' + fmtDate(e.expense_date);
+    $('exvSaveLabel').textContent = 'Update Expense';
+    $('exvCancelBtn').style.display = '';
+    $('exvStatus').textContent = '';
+    $('exvFormTitle').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function exvEndEdit(){
+    exvEditingId = null;
+    ['exvCategory', 'exvAmount', 'exvPaidTo', 'exvNote'].forEach(id => { $(id).value = ''; });
+    $('exvDate').value = todayISO(); $('exvMode').value = 'cash';
+    $('exvFormTitle').textContent = 'New Expense'; $('exvSaveLabel').textContent = 'Save Expense'; $('exvCancelBtn').style.display = 'none';
+  }
+  $('exvCancelBtn').addEventListener('click', () => { exvEndEdit(); $('exvStatus').textContent = ''; });
+  async function afterExpenseChange(){
+    await Promise.all([ loadExpensesView(), loadExpenses().then(renderExpenseList) ]);
+    if (typeof loadPaymentCharts === 'function'){ await loadPaymentCharts(); renderPaymentCharts(); }
+  }
+  $('exvSaveBtn').addEventListener('click', async function(){
+    const statusEl = $('exvStatus');
+    const category = $('exvCategory').value.trim(), amount = parseFloat($('exvAmount').value);
+    if (!category){ showStatus(statusEl, 'Enter a category (e.g. Rent, Electricity, Porter).', false); return; }
+    if (!(amount > 0)){ showStatus(statusEl, 'Enter an amount greater than 0.', false); return; }
+    const row = { category, amount: Math.round(amount * 100) / 100, mode: $('exvMode').value, expense_date: $('exvDate').value || todayISO(),
+      paid_to: $('exvPaidTo').value.trim() || null, note: $('exvNote').value.trim() || null };
+    this.disabled = true;
+    try {
+      if (exvEditingId){
+        if (!requireAdmin(statusEl)) return;
+        const { error } = await supabaseClient.from('expenses').update(row).eq('id', exvEditingId);
+        if (error) throw error;
+        showStatus(statusEl, 'Expense updated — ' + category + ' · ' + fmtMoney(row.amount) + '.', true);
+        exvEndEdit();
+      } else {
+        const { error } = await supabaseClient.from('expenses').insert(Object.assign({ org_id: currentOrgId, created_by: currentUserId }, row));
+        if (error) throw error;
+        showStatus(statusEl, 'Expense saved — ' + category + ' · ' + fmtMoney(row.amount) + '.', true);
+        ['exvAmount', 'exvPaidTo', 'exvNote'].forEach(id => { $(id).value = ''; });
+      }
+      await afterExpenseChange();
+    } catch (err){ showStatus(statusEl, err.message || 'Could not save the expense.', false); }
+    finally { this.disabled = false; }
+  });
+  $('exvExportBtn').addEventListener('click', () => {
+    const rows = exvFiltered();
+    if (!rows.length){ alert('Nothing to export.'); return; }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.map(e => ({ Date: e.expense_date, Category: e.category, 'Paid to': e.paid_to || '',
+      Note: e.note || '', 'Paid via': EMP_PAY_MODE_LABEL[e.mode] || 'Cash', Amount: Number(e.amount), By: staffName(e.created_by) || '' }))), 'Expenses');
+    XLSX.writeFile(wb, 'Expenses-' + ($('exvFrom').value || '') + '-to-' + ($('exvTo').value || todayISO()) + '.xlsx');
+  });
 
   // ---- Expenses ----
   toggleCollapsible($('addExpenseToggle'), $('addExpenseBody'));
