@@ -675,7 +675,8 @@
   /* Stock & wastage editing: admins only (also enforced by the database) */
   body:not(.can-edit-stock) .stock-admin-only,
   body:not(.can-edit-stock) #panel-stock .quick-in, body:not(.can-edit-stock) #panel-stock .quick-out,
-  body:not(.can-edit-stock) #panel-stock .quick-wastage, body:not(.can-edit-stock) #panel-stock .quick-reorder,
+  body:not(.can-edit-stock) #panel-stock .quick-reorder,
+  body:not(.can-edit-stock) #wsReasonToggle .pill[data-reason="employee_error"],
   body:not(.can-edit-stock) #panel-stock .quick-edit-item, body:not(.can-edit-stock) #panel-stock .quick-toggle{ display:none !important; }
   body.can-edit-stock .stock-viewer-note{ display:none; }
 
@@ -857,7 +858,7 @@
          skipping everything in between. -->
     <div style="display:flex; justify-content:flex-end; gap:8px; margin:-8px 0 6px;">
       <button class="btn-sm" id="jumpToStockBtn">↓ Jump to Current Stock</button>
-      <button class="btn-sm stock-admin-only" id="jumpToWastageBtn">↓ Jump to Record Wastage</button>
+      <button class="btn-sm" id="jumpToWastageBtn">↓ Jump to Record Wastage</button>
     </div>
 
     <div class="content-grid">
@@ -1155,7 +1156,7 @@
           </table>
         </section>
 
-        <section class="card stock-admin-only" id="recordWastageSection">
+        <section class="card" id="recordWastageSection">
           <h2 id="wsFormTitle">Record Wastage</h2>
           <div class="row2">
             <div class="field">
@@ -1207,6 +1208,12 @@
             <h2>Wastage Log</h2>
             <div class="search-wrap"><input type="text" id="wastageSearch" placeholder="Search item / employee…"></div>
           </div>
+          <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:0 0 14px;">
+            <div class="field" style="margin:0;"><label for="wsRepMonth">Monthly report</label><input type="month" id="wsRepMonth"></div>
+            <button class="export-btn" id="wsRepXlsxBtn">⭳ Excel</button>
+            <button class="export-btn" id="wsRepPdfBtn">🖨 Print / PDF</button>
+            <span class="hint" id="wsRepHint">Every wastage of the month, by employee, by staff who logged it, by item and by reason.</span>
+          </div>
           <div class="cat-tabs" id="wastageReasonTabs">
             <button class="cat-tab active" data-wreason="all">All</button>
             <button class="cat-tab" data-wreason="machine_error">Machine</button>
@@ -1217,6 +1224,18 @@
             <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Print</th><th>Reason</th><th>Employee</th><th>Amount</th><th></th></tr></thead>
             <tbody id="wastageTableBody"><tr class="empty-row"><td colspan="8">Loading…</td></tr></tbody>
           </table>
+        </section>
+
+        <section class="card printable-doc" id="wsPrintDoc">
+          <div class="no-print" style="display:flex; justify-content:flex-end; gap:8px; margin-bottom:18px;">
+            <button class="btn-sm" id="wsClosePrintBtn">Close</button>
+            <button class="btn-sm primary" id="wsPrintDocBtn">🖨 Print</button>
+          </div>
+          <div class="inv-doc-head">
+            <div><h2 id="wsPrintTitle">WASTAGE REPORT</h2><div class="inv-biz" id="wsPrintBiz"></div></div>
+            <div class="inv-meta" id="wsPrintMeta"></div>
+          </div>
+          <div id="wsPrintBody"></div>
         </section>
 
       </div>
@@ -9025,6 +9044,73 @@
 
   const WASTAGE_REASON_LABEL = { machine_error:'Printing Error by Machine', process_error:'Print, Cut, Lamination Error', employee_error:'By Employee' };
 
+  // ---- Monthly wastage report (Excel / PDF): by employee, by staff who logged it, by item, by reason ----
+  $('wsRepMonth').value = todayISO().slice(0, 7);
+  async function wsMonthData(){
+    const ym = $('wsRepMonth').value || todayISO().slice(0, 7);
+    const [y, m] = ym.split('-').map(Number);
+    const from = ym + '-01', to = ym + '-' + String(new Date(y, m, 0).getDate()).padStart(2, '0');
+    const res = await fetchAllPages(() => supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category)')
+      .eq('org_id', currentOrgId).gte('wastage_date', from).lte('wastage_date', to).order('wastage_date').order('created_at').order('id'));
+    if (!cachedEmployeeNames){ const { data } = await supabaseClient.rpc('list_employee_names', { p_org_id: currentOrgId }); cachedEmployeeNames = data || []; }
+    const empName = id => { const e = (cachedEmployeeNames || []).find(x => x.id === id); return e ? e.name : (id ? 'Employee' : ''); };
+    const rows = (res && !res.error ? res.data || [] : []).map(w => ({
+      date: w.wastage_date, item: (w.stock_materials && w.stock_materials.name) || 'Item', unit: (w.stock_materials && w.stock_materials.unit) || '',
+      qty: Number(w.quantity) || 0, sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''),
+      reason: WASTAGE_REASON_LABEL[w.reason] || w.reason, isEmp: w.reason === 'employee_error',
+      employee: w.reason === 'employee_error' ? empName(w.employee_id) : '', amount: Number(w.amount) || 0,
+      note: w.note || '', by: staffName(w.created_by) || '—' }));
+    const label = MONTH_NAMES[m - 1] + ' ' + y;
+    // groupings
+    const group = (keyFn) => { const g = new Map(); rows.forEach(r => { const k = keyFn(r); if (!k) return; const x = g.get(k) || { entries: 0, qty: {}, amount: 0 };
+      x.entries++; x.qty[r.unit] = (x.qty[r.unit] || 0) + r.qty; x.amount += r.amount; g.set(k, x); }); return [...g].sort((a, b) => b[1].amount - a[1].amount || b[1].entries - a[1].entries); };
+    return { ym, label, rows, byEmployee: group(r => r.isEmp ? (r.employee || 'Employee') : ''), byStaff: group(r => r.by), byItem: group(r => r.item), byReason: group(r => r.reason),
+      total: rows.reduce((s, r) => s + r.amount, 0), charged: rows.filter(r => r.isEmp).reduce((s, r) => s + r.amount, 0) };
+  }
+  const wsQtyText = q => Object.keys(q).map(u => fmtQty(Math.round(q[u] * 100) / 100) + ' ' + u).join(', ');
+  $('wsRepXlsxBtn').addEventListener('click', async function(){
+    this.disabled = true;
+    try {
+      const d = await wsMonthData();
+      if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
+      const sum = list => list.map(([k, x]) => ({ Name: k, Entries: x.entries, Quantity: wsQtyText(x.qty), Amount: Math.round(x.amount * 100) / 100 }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byEmployee).map(r => ({ Employee: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Charged (₹)': r.Amount }))
+        .concat(d.byEmployee.length ? [] : [{ Employee: 'No wastage charged to an employee this month' }])), 'By employee');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byStaff).map(r => ({ 'Logged by': r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By staff');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byItem).map(r => ({ Item: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By item');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byReason).map(r => ({ Reason: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By reason');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.rows.map(r => ({ Date: r.date, Item: r.item, Qty: r.qty, Unit: r.unit, Print: r.sides, Reason: r.reason,
+        'Employee charged': r.employee, 'Amount (₹)': r.amount, Note: r.note, 'Logged by': r.by }))), 'All entries');
+      XLSX.writeFile(wb, 'Wastage-' + d.ym + '.xlsx');
+    } finally { this.disabled = false; }
+  });
+  $('wsRepPdfBtn').addEventListener('click', async function(){
+    this.disabled = true;
+    try {
+      const d = await wsMonthData();
+      if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
+      const table = (title, head, list) => '<h3 style="margin:18px 0 6px; font-size:14px;">' + title + '</h3><table class="li-table" style="font-size:12px;"><thead><tr>' +
+        head.map((h, i) => '<th' + (i ? ' style="text-align:right;"' : '') + '>' + h + '</th>').join('') + '</tr></thead><tbody>' +
+        list.map(([k, x]) => '<tr><td>' + escHtml(k) + '</td><td style="text-align:right;">' + x.entries + '</td><td style="text-align:right;">' + escHtml(wsQtyText(x.qty)) + '</td><td style="text-align:right;">' + fmtMoney(x.amount) + '</td></tr>').join('') + '</tbody></table>';
+      $('wsPrintTitle').textContent = 'WASTAGE REPORT — ' + d.label.toUpperCase();
+      $('wsPrintBiz').innerHTML = '<b>' + escHtml(org.name || 'MAAN COPIERS') + '</b>' + (org.address ? '<br>' + escHtml(org.address) : '');
+      $('wsPrintMeta').innerHTML = 'Entries: <b>' + d.rows.length + '</b><br>Total: <b>' + fmtMoney(d.total) + '</b><br>Charged to employees: <b>' + fmtMoney(d.charged) + '</b>';
+      $('wsPrintBody').innerHTML =
+        (d.byEmployee.length ? table('Charged to employees', ['Employee', 'Entries', 'Quantity', 'Amount'], d.byEmployee) : '<p style="margin:14px 0; font-size:13px;">No wastage was charged to an employee this month.</p>') +
+        table('By staff who logged it', ['Logged by', 'Entries', 'Quantity', 'Amount'], d.byStaff) +
+        table('By item', ['Item', 'Entries', 'Quantity', 'Amount'], d.byItem) +
+        table('By reason', ['Reason', 'Entries', 'Quantity', 'Amount'], d.byReason) +
+        '<h3 style="margin:18px 0 6px; font-size:14px;">All entries</h3><table class="li-table" style="font-size:11px;"><thead><tr><th>Date</th><th>Item</th><th style="text-align:right;">Qty</th><th>Print</th><th>Reason</th><th>Employee</th><th style="text-align:right;">Amount</th><th>Note</th><th>By</th></tr></thead><tbody>' +
+        d.rows.map(r => '<tr><td>' + fmtDate(r.date) + '</td><td>' + escHtml(r.item) + '</td><td style="text-align:right;">' + fmtQty(r.qty) + ' ' + escHtml(r.unit) + '</td><td>' + r.sides + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.employee || '—') + '</td>' +
+          '<td style="text-align:right;">' + (r.amount ? fmtMoney(r.amount) : '—') + '</td><td>' + escHtml(r.note) + '</td><td>' + escHtml(r.by) + '</td></tr>').join('') + '</tbody></table>';
+      $('wsPrintDoc').classList.add('show');
+      requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+    } finally { this.disabled = false; }
+  });
+  $('wsClosePrintBtn').addEventListener('click', () => $('wsPrintDoc').classList.remove('show'));
+  $('wsPrintDocBtn').addEventListener('click', () => window.print());
+
   // ---- Admin: edit a wastage entry in the same form ----
   let wsEditingId = null;
   function startEditWastage(w){
@@ -9525,15 +9611,18 @@
       supabaseClient.from('wastage_records').select('*').eq('employee_id', empId).gte('wastage_date', from).lte('wastage_date', to),
       supabaseClient.from('employee_payments').select('*').eq('employee_id', empId).gte('payment_date', from).lte('payment_date', to),
       supabaseClient.from('employee_monthly_attendance').select('*').eq('employee_id', empId).eq('month', monthFirstDay($('salMonth').value)).limit(1),
-      linkedParty ? supabaseClient.from('party_balances').select('balance').eq('party_id', linkedParty.id).maybeSingle().then(r => r.data) : Promise.resolve(null)
+      // Job work = this month's bills to their customer account (unpaid part only), not the all-time balance
+      linkedParty ? supabaseClient.from('invoices').select('id, invoice_no, invoice_date, grand_total, amount_paid, status').eq('party_id', linkedParty.id)
+        .eq('type', 'sale').not('status', 'in', '(cancelled,draft)').gte('invoice_date', from).lte('invoice_date', to).order('invoice_date').then(r => r.data || []) : Promise.resolve([])
     ]);
     empPayments = pRows || [];
     const wastageTotal = (wRows || []).reduce((s,w) => s + Number(w.amount), 0);
     const paidTotal = empPayments.reduce((s,p) => s + Number(p.amount), 0);
     const baseSalary = emp ? Number(emp.monthly_salary) : 0;
-    // Job work billed to them as a customer — only ever deducts (a credit balance on their
-    // party account isn't a salary top-up, that's a separate matter from wages).
-    const jobWorkOwed = Math.max(0, Number(balRow?.balance || 0));
+    // Job work billed to them as a customer IN THIS MONTH — the unpaid part of that month's bills.
+    // (It used to take the all-time balance, so old job work was deducted again every month.)
+    const jobBills = (balRow || []).map(i => ({ ...i, due: Math.max(0, Number(i.grand_total) - Number(i.amount_paid || 0)) }));
+    const jobWorkOwed = jobBills.reduce((sum, i) => sum + i.due, 0);
 
     const attendance = (attRows && attRows[0]) || null;
     $('salDaysWorked').value = attendance ? attendance.total_days : '';
@@ -9546,10 +9635,16 @@
       '<div class="t-row"><span>Monthly salary (full)</span><span>' + fmtMoney(baseSalary) + '</span></div>' +
       (attendance ? '<div class="t-row"><span>Prorated for ' + fmtQty(attendance.total_days) + ' of ' + fmtQty(attendance.standard_days) + ' days</span><span>' + fmtMoney(proratedSalary) + '</span></div>' : '<div class="t-row"><span>Days worked</span><span>Not set — using full salary</span></div>') +
       '<div class="t-row"><span>Wastage charged (' + (wRows || []).length + ' entries)</span><span class="amt-neg">− ' + fmtMoney(wastageTotal) + '</span></div>' +
-      (linkedParty ? '<div class="t-row"><span>Job work billed to them (' + linkedParty.name + ')</span><span class="amt-neg">− ' + fmtMoney(jobWorkOwed) + '</span></div>' : '') +
+      (linkedParty ? '<div class="t-row"><span>Job work this month, unpaid (' + jobBills.length + ' bill' + (jobBills.length === 1 ? '' : 's') + ')</span><span class="amt-neg">− ' + fmtMoney(jobWorkOwed) + '</span></div>' : '') +
       '<div class="t-row"><span>Already paid this month</span><span class="amt-neg">− ' + fmtMoney(paidTotal) + '</span></div>' +
       '<div class="t-row grand"><span>Balance still due</span><span>' + fmtMoney(netPayable) + '</span></div>' +
-      '</div>';
+      '</div>' +
+      // What was counted, so it's clear everything belongs to this month
+      ((wRows || []).length || jobBills.length ? '<div class="hint" style="margin-top:12px; font-weight:700;">Counted for ' + MONTH_NAMES[Number(from.slice(5, 7)) - 1] + ' ' + from.slice(0, 4) + '</div>' +
+        '<table class="data-table" style="margin-top:6px; font-size:13px;"><thead><tr><th>Date</th><th>What</th><th style="text-align:right;">Amount</th></tr></thead><tbody>' +
+        (wRows || []).slice().sort((a, b) => String(a.wastage_date).localeCompare(String(b.wastage_date))).map(w => '<tr><td>' + fmtDate(w.wastage_date) + '</td><td>Wastage' + (w.note ? ' — ' + escHtml(w.note) : '') + '</td><td style="text-align:right;">' + fmtMoney(w.amount) + '</td></tr>').join('') +
+        jobBills.map(i => '<tr><td>' + fmtDate(i.invoice_date) + '</td><td>Job work ' + escHtml(i.invoice_no) + (Number(i.amount_paid) > 0 ? ' (bill ' + fmtMoney(i.grand_total) + ', paid ' + fmtMoney(i.amount_paid) + ')' : '') + '</td><td style="text-align:right;">' + fmtMoney(i.due) + '</td></tr>').join('') +
+        '</tbody></table>' : '');
 
     const tbody = $('empPaymentsTableBody');
     tbody.innerHTML = empPayments.length ? empPayments.map(p => '<tr><td>' + fmtDate(p.payment_date) + '</td><td>' + p.type + '</td><td>' + (EMP_PAY_MODE_LABEL[p.mode] || 'Cash') + '</td><td>' + fmtMoney(p.amount) + '</td><td>' + (p.note || '—') + '</td>' +
