@@ -9077,7 +9077,7 @@
       sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''), sidesRaw: w.print_sides,
       reason: WASTAGE_REASON_LABEL[w.reason] || w.reason, isEmp: w.reason === 'employee_error',
       employee: w.reason === 'employee_error' ? (w.employee || 'Employee') : '', amount: Number(w.amount) || 0,
-      note: w.note || '', machine: w.machine || '', by: staffName(w.logged_by) || '—' }));
+      note: w.note || '', machine: w.machine || '', by: (w.logged_by_name ? titleCase(w.logged_by_name) : staffName(w.logged_by)) || '—' }));
   }
   async function wsMonthData(ymArg){
     const ym = ymArg || $('wsRepMonth').value || todayISO().slice(0, 7);
