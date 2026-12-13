@@ -1689,6 +1689,28 @@
       </table></div>
     </section>
 
+    <!-- Wastage only (no stock levels): every staff member, operators and walk-in staff included -->
+    <section class="card" id="mwlCard">
+      <h2 class="collapsible" id="mwlToggle"><span>📒 Wastage Log — month by month</span><span class="chev">▶</span></h2>
+      <div id="mwlBody" style="display:none; margin-top:18px;">
+        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:12px;">
+          <div class="field" style="margin:0;"><label for="mwlMonth">Month</label><input type="month" id="mwlMonth"></div>
+          <div class="field" style="margin:0; flex:1; min-width:200px;"><label for="mwlSearch">Search</label><input type="text" id="mwlSearch" placeholder="Item, employee, machine, note…"></div>
+          <button class="export-btn" id="mwlXlsxBtn">⭳ Excel</button>
+          <button class="export-btn" id="mwlPdfBtn">🖨 Print / PDF</button>
+        </div>
+        <div class="stats-row">
+          <div class="stat-card"><div class="s-label">Entries</div><div class="s-val" id="mwlCount">—</div></div>
+          <div class="stat-card danger"><div class="s-label">Quantity wasted</div><div class="s-val" id="mwlQty" style="font-size:18px;">—</div></div>
+          <div class="stat-card"><div class="s-label">Amount</div><div class="s-val" id="mwlAmt">—</div></div>
+        </div>
+        <div class="table-scroll"><table class="data-table">
+          <thead><tr><th>Date</th><th>Item</th><th style="text-align:right;">Qty</th><th>Print</th><th>Reason</th><th>Machine</th><th>Employee</th><th style="text-align:right;">Amount</th><th>Note</th><th>By</th></tr></thead>
+          <tbody id="mwlRows"><tr class="empty-row"><td colspan="10">—</td></tr></tbody>
+        </table></div>
+      </div>
+    </section>
+
     <!-- Same calendar widget as Stock's Monthly Record — reused wholesale (.cal-head/.cal-grid/
          .cal-day CSS) for date-wise browsing instead of only a flat scrolling log. -->
     <section class="card" id="mcCalWrap">
@@ -9046,20 +9068,21 @@
 
   // ---- Monthly wastage report (Excel / PDF): by employee, by staff who logged it, by item, by reason ----
   $('wsRepMonth').value = todayISO().slice(0, 7);
-  async function wsMonthData(){
-    const ym = $('wsRepMonth').value || todayISO().slice(0, 7);
+  async function wastageLogRows(ym){
     const [y, m] = ym.split('-').map(Number);
     const from = ym + '-01', to = ym + '-' + String(new Date(y, m, 0).getDate()).padStart(2, '0');
-    const res = await fetchAllPages(() => supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category)')
-      .eq('org_id', currentOrgId).gte('wastage_date', from).lte('wastage_date', to).order('wastage_date').order('created_at').order('id'));
-    if (!cachedEmployeeNames){ const { data } = await supabaseClient.rpc('list_employee_names', { p_org_id: currentOrgId }); cachedEmployeeNames = data || []; }
-    const empName = id => { const e = (cachedEmployeeNames || []).find(x => x.id === id); return e ? e.name : (id ? 'Employee' : ''); };
-    const rows = (res && !res.error ? res.data || [] : []).map(w => ({
-      date: w.wastage_date, item: (w.stock_materials && w.stock_materials.name) || 'Item', unit: (w.stock_materials && w.stock_materials.unit) || '',
-      qty: Number(w.quantity) || 0, sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''),
+    const { data, error } = await supabaseClient.rpc('wastage_log', { p_org_id: currentOrgId, p_from: from, p_to: to });
+    return (error ? [] : data || []).map(w => ({
+      date: w.day, item: w.item || 'Item', unit: w.unit || '', qty: Number(w.quantity) || 0,
+      sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''), sidesRaw: w.print_sides,
       reason: WASTAGE_REASON_LABEL[w.reason] || w.reason, isEmp: w.reason === 'employee_error',
-      employee: w.reason === 'employee_error' ? empName(w.employee_id) : '', amount: Number(w.amount) || 0,
-      note: w.note || '', by: staffName(w.created_by) || '—' }));
+      employee: w.reason === 'employee_error' ? (w.employee || 'Employee') : '', amount: Number(w.amount) || 0,
+      note: w.note || '', machine: w.machine || '', by: staffName(w.logged_by) || '—' }));
+  }
+  async function wsMonthData(ymArg){
+    const ym = ymArg || $('wsRepMonth').value || todayISO().slice(0, 7);
+    const [y, m] = ym.split('-').map(Number);
+    const rows = (await wastageLogRows(ym)).slice().reverse();
     const label = MONTH_NAMES[m - 1] + ' ' + y;
     // groupings
     const group = (keyFn) => { const g = new Map(); rows.forEach(r => { const k = keyFn(r); if (!k) return; const x = g.get(k) || { entries: 0, qty: {}, amount: 0 };
@@ -9068,10 +9091,10 @@
       total: rows.reduce((s, r) => s + r.amount, 0), charged: rows.filter(r => r.isEmp).reduce((s, r) => s + r.amount, 0) };
   }
   const wsQtyText = q => Object.keys(q).map(u => fmtQty(Math.round(q[u] * 100) / 100) + ' ' + u).join(', ');
-  $('wsRepXlsxBtn').addEventListener('click', async function(){
-    this.disabled = true;
+  async function wsExportExcel(ym, btn){
+    btn.disabled = true;
     try {
-      const d = await wsMonthData();
+      const d = await wsMonthData(ym);
       if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
       const sum = list => list.map(([k, x]) => ({ Name: k, Entries: x.entries, Quantity: wsQtyText(x.qty), Amount: Math.round(x.amount * 100) / 100 }));
       const wb = XLSX.utils.book_new();
@@ -9083,12 +9106,14 @@
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.rows.map(r => ({ Date: r.date, Item: r.item, Qty: r.qty, Unit: r.unit, Print: r.sides, Reason: r.reason,
         'Employee charged': r.employee, 'Amount (₹)': r.amount, Note: r.note, 'Logged by': r.by }))), 'All entries');
       XLSX.writeFile(wb, 'Wastage-' + d.ym + '.xlsx');
-    } finally { this.disabled = false; }
-  });
-  $('wsRepPdfBtn').addEventListener('click', async function(){
-    this.disabled = true;
+    } finally { btn.disabled = false; }
+  }
+  $('wsRepXlsxBtn').addEventListener('click', function(){ wsExportExcel($('wsRepMonth').value, this); });
+  $('wsRepPdfBtn').addEventListener('click', function(){ wsPrintReport($('wsRepMonth').value, this); });
+  async function wsPrintReport(ym, btn){
+    btn.disabled = true;
     try {
-      const d = await wsMonthData();
+      const d = await wsMonthData(ym);
       if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
       const table = (title, head, list) => '<h3 style="margin:18px 0 6px; font-size:14px;">' + title + '</h3><table class="li-table" style="font-size:12px;"><thead><tr>' +
         head.map((h, i) => '<th' + (i ? ' style="text-align:right;"' : '') + '>' + h + '</th>').join('') + '</tr></thead><tbody>' +
@@ -9105,9 +9130,41 @@
         d.rows.map(r => '<tr><td>' + fmtDate(r.date) + '</td><td>' + escHtml(r.item) + '</td><td style="text-align:right;">' + fmtQty(r.qty) + ' ' + escHtml(r.unit) + '</td><td>' + r.sides + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.employee || '—') + '</td>' +
           '<td style="text-align:right;">' + (r.amount ? fmtMoney(r.amount) : '—') + '</td><td>' + escHtml(r.note) + '</td><td>' + escHtml(r.by) + '</td></tr>').join('') + '</tbody></table>';
       $('wsPrintDoc').classList.add('show');
+      window.addEventListener('afterprint', () => $('wsPrintDoc').classList.remove('show'), { once: true });
       requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
-    } finally { this.disabled = false; }
-  });
+    } finally { btn.disabled = false; }
+  }
+  // the printable sheet lives at page level so it prints from the Stock or the Machine tab
+  document.body.appendChild($('wsPrintDoc'));
+
+  // ---- Machine tab: Wastage Log (wastage only — for operators and walk-in staff too) ----
+  let mwlRows = [];
+  toggleCollapsible($('mwlToggle'), $('mwlBody'));
+  $('mwlMonth').value = todayISO().slice(0, 7);
+  $('mwlToggle').addEventListener('click', () => { if ($('mwlBody').style.display !== 'none') loadMachineWastageLog(); });
+  $('mwlMonth').addEventListener('change', loadMachineWastageLog);
+  $('mwlSearch').addEventListener('input', renderMachineWastageLog);
+  $('mwlXlsxBtn').addEventListener('click', function(){ wsExportExcel($('mwlMonth').value, this); });
+  $('mwlPdfBtn').addEventListener('click', function(){ wsPrintReport($('mwlMonth').value, this); });
+  async function loadMachineWastageLog(){
+    $('mwlRows').innerHTML = '<tr class="empty-row"><td colspan="10">Loading…</td></tr>';
+    mwlRows = await wastageLogRows($('mwlMonth').value || todayISO().slice(0, 7));
+    renderMachineWastageLog();
+  }
+  function renderMachineWastageLog(){
+    const term = $('mwlSearch').value.trim().toLowerCase();
+    const rows = mwlRows.filter(r => !term || [r.item, r.employee, r.machine, r.note, r.reason, r.by].some(v => (v || '').toLowerCase().includes(term)));
+    const qty = {}; rows.forEach(r => { qty[r.unit] = (qty[r.unit] || 0) + r.qty; });
+    $('mwlCount').textContent = fmtQty(rows.length);
+    $('mwlQty').textContent = rows.length ? wsQtyText(qty) : '—';
+    $('mwlAmt').textContent = fmtMoney0(rows.reduce((s, r) => s + r.amount, 0));
+    $('mwlRows').innerHTML = rows.length ? rows.map(r => '<tr><td>' + fmtDate(r.date) + '</td><td class="item-name">' + escHtml(r.item) + '</td>' +
+        '<td style="text-align:right; font-weight:700;">' + fmtQty(r.qty) + ' <span class="hint">' + escHtml(r.unit) + '</span></td>' +
+        '<td>' + (r.sidesRaw ? sidesBadge(r.sidesRaw) : '—') + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.machine || '—') + '</td>' +
+        '<td>' + escHtml(r.employee || '—') + '</td><td style="text-align:right;">' + (r.amount ? fmtMoney(r.amount) : '—') + '</td>' +
+        '<td>' + escHtml(r.note || '—') + '</td><td>' + escHtml(r.by) + '</td></tr>').join('')
+      : '<tr class="empty-row"><td colspan="10">' + (mwlRows.length ? 'Nothing matches the search.' : 'No wastage recorded in this month.') + '</td></tr>';
+  }
   $('wsClosePrintBtn').addEventListener('click', () => $('wsPrintDoc').classList.remove('show'));
   $('wsPrintDocBtn').addEventListener('click', () => window.print());
 
