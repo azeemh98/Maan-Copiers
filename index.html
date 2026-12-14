@@ -1373,6 +1373,13 @@
           <div class="table-head-row">
             <h2>Job Tickets</h2>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <!-- Finds slips where the amount was never filled in (all dates unless a date range is
+                   on), so they can be opened with ✎ and the rate added. -->
+              <select id="ticketAmountFilter" title="Find slips with no amount filled in">
+                <option value="all">All amounts</option>
+                <option value="zero">⚠ ₹0 slips (no amount)</option>
+                <option value="lines">⚠ Slips with a ₹0 line</option>
+              </select>
               <select id="ticketCreatorFilter" title="Show only slips created by this person"><option value="">All staff</option></select>
               <div class="search-wrap"><input type="text" id="ticketSearch" placeholder="JT # / customer / phone — all dates…"></div>
             </div>
@@ -5175,6 +5182,41 @@
     // Any mutation that gets here (new ticket, status change, payment, edit, delete) could
     // touch a day the cache already holds -- drop it all rather than track per-ticket dirtying.
     ticketDayCache.clear();
+    zeroAmountCache = null;
+  }
+
+  // ---- "Amount not added yet" finder (#ticketAmountFilter) ----
+  // Every slip that has a line with a ₹0 / blank rate or amount, plus every slip whose subtotal is
+  // ₹0 -- across all dates. Cached until the next loadTickets() (i.e. the next save/edit), so a slip
+  // fixed with ✎ drops off the list straight away.
+  let zeroAmountCache = null;
+  async function getZeroAmountTickets(){
+    if (zeroAmountCache) return zeroAmountCache;
+    const [lineRes, totRes] = await Promise.all([
+      fetchAllPages(() => supabaseClient.from('job_ticket_items').select('id, ticket_id, description')
+        .eq('org_id', currentOrgId).or('amount.eq.0,amount.is.null,rate.eq.0,rate.is.null').order('id')),
+      fetchAllPages(() => supabaseClient.from('job_tickets').select('id').eq('org_id', currentOrgId)
+        .or('subtotal.eq.0,subtotal.is.null').order('id'))
+    ]);
+    if (lineRes.error || totRes.error) throw (lineRes.error || totRes.error);
+    const zeroLines = new Map();
+    (lineRes.data || []).forEach(l => {
+      if (!zeroLines.has(l.ticket_id)) zeroLines.set(l.ticket_id, []);
+      zeroLines.get(l.ticket_id).push(l.description || '(no description)');
+    });
+    const ids = [...new Set([...zeroLines.keys(), ...(totRes.data || []).map(r => r.id)])];
+    let rows = [];
+    for (let i = 0; i < ids.length; i += 100){
+      const { data, error } = await supabaseClient.from('job_tickets').select('*').in('id', ids.slice(i, i + 100));
+      if (error) throw error;
+      rows = rows.concat(data || []);
+    }
+    rows = rows.filter(t => t.status !== 'cancelled').sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    zeroAmountCache = { rows, zeroLines };
+    return zeroAmountCache;
+  }
+  function isZeroAmountTicket(t, mode, z){
+    return mode === 'zero' ? ticketGrandTotal(t) === 0 : z.zeroLines.has(t.id) || ticketGrandTotal(t) === 0;
   }
 
   document.querySelectorAll('#ticketStatusTabs .cat-tab').forEach(btn => btn.addEventListener('click', function(){
@@ -5188,6 +5230,7 @@
   let ticketSearchTimer = null;
   $('ticketSearch').addEventListener('input', () => { clearTimeout(ticketSearchTimer); ticketSearchTimer = setTimeout(renderTicketsTable, 300); });
   $('ticketCreatorFilter').addEventListener('change', renderTicketsTable);
+  $('ticketAmountFilter').addEventListener('change', renderTicketsTable);
 
   // Staff names for "created by" / operator: profiles first (loaded for everyone), the
   // org-member list as a fallback.
@@ -5289,8 +5332,11 @@
     const term = $('ticketSearch').value.trim().toLowerCase();
     const tbody = $('ticketsTableBody');
     const searching = !!term;
+    const amountMode = $('ticketAmountFilter').value;
+    const amountFinder = amountMode !== 'all';
+    let zeroInfo = null;
 
-    $('ticketDayNav').style.display = (searching || ticketRangeMode) ? 'none' : 'flex';
+    $('ticketDayNav').style.display = (searching || ticketRangeMode || amountFinder) ? 'none' : 'flex';
     $('ticketRangeBar').style.display = ticketRangeMode ? 'flex' : 'none';
     $('ticketRangeSummary').style.display = 'none';
     const range = ticketRangeMode ? wlRange('tkr') : null;
@@ -5302,7 +5348,18 @@
     $('tdnToday').style.display = selectedTicketDay === todayISO() ? 'none' : 'inline-block';
 
     let rows;
-    if (searching){
+    if (amountFinder){
+      // Always fetched (cached) so it can narrow a search or a date range too.
+      if (!zeroAmountCache) tbody.style.opacity = '0.4';
+      try { zeroInfo = await getZeroAmountTickets(); }
+      catch (err){ tbody.style.opacity = ''; tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Could not load slips — ' + escHtml(err.message || 'check your connection') + '</td></tr>'; return; }
+      tbody.style.opacity = '';
+      if ($('ticketAmountFilter').value !== amountMode || $('ticketSearch').value.trim().toLowerCase() !== term) return;
+    }
+    if (amountFinder && !searching){
+      rows = zeroInfo.rows.filter(t => isZeroAmountTicket(t, amountMode, zeroInfo));
+      if (range) rows = rows.filter(t => ticketInRange(t, range));
+    } else if (searching){
       tbody.style.opacity = '0.4';
       try { rows = await searchTicketsServer(term); }
       catch (err){ tbody.style.opacity = ''; tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Search failed — ' + escHtml(err.message || 'check your connection') + '</td></tr>'; return; }
@@ -5331,6 +5388,8 @@
       // drop the now-stale response instead of overwriting what the user's looking at now.
       if (requestedDay !== selectedTicketDay || $('ticketSearch').value.trim().toLowerCase() !== term) return;
     }
+    // A search with the ₹0 finder on: keep only the search hits that are on the ₹0 list.
+    if (amountFinder && searching){ const ids = new Set(zeroInfo.rows.map(t => t.id)); rows = rows.filter(t => ids.has(t.id) && isZeroAmountTicket(t, amountMode, zeroInfo)); }
     if (ticketStatusFilter !== 'all') rows = rows.filter(t => t.status === ticketStatusFilter);
     const creatorFilter = $('ticketCreatorFilter').value;
     if (creatorFilter) rows = rows.filter(t => t.created_by === creatorFilter);
@@ -5346,7 +5405,7 @@
 
     if (rows.length === 0){
       const who = creatorFilter ? ' by ' + escHtml(staffName(creatorFilter)) : '';
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">' + (searching ? 'No slip' + who + ' matches "' + escHtml(term) + '"' + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on any date') + '.' : 'No slips' + who + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on this day') + '.') + '</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">' + (amountFinder ? '🎉 No slips without an amount' + who + (range ? ' in ' + escHtml(wlRangeLabel(range)) : '') + (searching ? ' matching "' + escHtml(term) + '"' : '') + '.' : searching ? 'No slip' + who + ' matches "' + escHtml(term) + '"' + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on any date') + '.' : 'No slips' + who + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on this day') + '.') + '</td></tr>';
       return;
     }
 
@@ -5360,17 +5419,20 @@
       if (!dayMap.has(key)) dayMap.set(key, []);
       dayMap.get(key).push(t);
     });
-    const multiDay = dayMap.size > 1 || searching || !!range;
+    const multiDay = dayMap.size > 1 || searching || !!range || amountFinder;
     const nextStatuses = Object.keys(TICKET_STATUS_LABEL).filter(s => s !== 'cancelled');
     const statusOptionsHtml = selected => nextStatuses.map(s => '<option value="' + s + '"' + (s === selected ? ' selected' : '') + '>' + TICKET_STATUS_LABEL[s] + '</option>').join('');
     let html = '';
+    if (amountFinder) html += '<tr class="day-group-row"><td colspan="7"><div class="day-group-title" style="color:#c0392b;">⚠ ' + rows.length + ' slip' + (rows.length === 1 ? '' : 's') +
+      (amountMode === 'zero' ? ' with ₹0 total' : ' with a ₹0 line') + (range ? ' — ' + escHtml(wlRangeLabel(range)) : ' — all dates') +
+      '</div><div class="day-group-stats">Open a slip with ✎ to fill in the rate; once saved it drops off this list.</div></td></tr>';
     dayMap.forEach((dayTickets, key) => {
       // Newest-first within the day too — the latest slip is always the first row. The gap
       // line under each row is the time *since the previous* (older) slip, i.e. the row below.
       const dayTotal = dayTickets.reduce((s,t) => s + ticketGrandTotal(t), 0);
       const dayUnpaid = dayTickets.filter(t => t.payment_status !== 'paid').reduce((s,t) => s + ticketGrandTotal(t), 0);
       const statLine = dayTickets.length + ' slip' + (dayTickets.length === 1 ? '' : 's') + ' · ' + fmtMoney(dayTotal) + ' total' +
-        (dayUnpaid > 0 ? ' · ' + fmtMoney(dayUnpaid) + ' unpaid' : ' · all paid');
+        (dayUnpaid > 0 ? ' · ' + fmtMoney(dayUnpaid) + ' unpaid' : dayTotal > 0 ? ' · all paid' : '');
       html += '<tr class="day-group-row"><td colspan="7">' + (multiDay ? '<div class="day-group-title">' + dayLabelFor(key) + '</div>' : '') + '<div class="day-group-stats">' + statLine + '</div></td></tr>';
       dayTickets.forEach((t, i) => {
         const pending = t.approval_status !== 'approved';
@@ -5380,7 +5442,8 @@
           : (dayTickets.length > 1 ? '<div class="item-cat">First slip of the day</div>' : '');
         html += '<tr><td class="item-name">' + t.ticket_no + (pending ? '<div><span class="status-badge unpaid" title="Needs Azad/admin to verify the amount before production">PENDING APPROVAL</span></div>' : '') + '</td>' +
           '<td>' + (t.customer_name || 'Walk-in') + (t.phone ? '<div class="item-cat">' + t.phone + '</div>' : '') + '</td>' +
-          '<td>' + fmtMoney(ticketGrandTotal(t)) + (Number(t.gst_amount) > 0 ? '<div class="item-cat">incl. GST ' + fmtMoney(t.gst_amount) + '</div>' : '') + '</td>' +
+          '<td>' + fmtMoney(ticketGrandTotal(t)) + (Number(t.gst_amount) > 0 ? '<div class="item-cat">incl. GST ' + fmtMoney(t.gst_amount) + '</div>' : '') +
+            (zeroInfo && zeroInfo.zeroLines.has(t.id) ? '<div class="item-cat" style="color:#c0392b;">₹0: ' + zeroInfo.zeroLines.get(t.id).map(escHtml).join(', ') + '</div>' : '') + '</td>' +
           '<td><select class="tk-status" data-id="' + t.id + '">' + statusOptionsHtml(t.status) + '</select></td>' +
           '<td><span class="status-badge ' + (t.payment_status === 'paid' ? 'paid' : 'unpaid') + '">' + t.payment_status.toUpperCase() + '</span>' +
             (t.payment_status !== 'paid' && Number(t.amount_paid) > 0 ? '<div class="item-cat">' + fmtMoney(t.amount_paid) + ' adv · ' + fmtMoney(Math.max(0, ticketGrandTotal(t) - Number(t.amount_paid))) + ' due</div>' : '') + '</td>' +
