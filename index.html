@@ -1391,7 +1391,16 @@
             <button class="dnav-arrow" id="tdnNext" title="Next day">▶</button>
             <input type="date" class="dnav-picker" id="tdnPicker" title="Jump to a date">
             <button class="btn-sm" id="tdnToday" style="display:none;">Today</button>
+            <button class="btn-sm" id="tdnRangeBtn" title="See slips across several days">📅 Date range</button>
           </div>
+          <div id="ticketRangeBar" style="display:none; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:2px 0 8px;">
+            <div class="field" style="margin:0;"><label for="tkrMonth">Month</label><input type="month" id="tkrMonth"></div>
+            <div class="field" style="margin:0;"><label for="tkrFrom">From</label><input type="date" id="tkrFrom"></div>
+            <div class="field" style="margin:0;"><label for="tkrTo">To</label><input type="date" id="tkrTo"></div>
+            <div class="wl-presets" id="tkrPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="today">Today</button><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
+            <button class="btn-sm" id="tkrDayBtn" title="Back to one day at a time">✕ Day view</button>
+          </div>
+          <div class="hint" id="ticketRangeSummary" style="display:none; font-weight:700; margin:0 0 10px;"></div>
           <table class="data-table">
             <thead><tr><th>Ticket #</th><th>Customer</th><th>Amount</th><th>Status</th><th>Payment</th><th>Time</th><th></th></tr></thead>
             <tbody id="ticketsTableBody"><tr class="empty-row"><td colspan="7">Loading…</td></tr></tbody>
@@ -5192,6 +5201,26 @@
   $('tdnToday').addEventListener('click', () => { selectedTicketDay = todayISO(); renderTicketsTable(); });
   $('tdnPicker').addEventListener('change', function(){ if (this.value){ selectedTicketDay = this.value; renderTicketsTable(); } });
 
+  // ---- Date-range mode: every slip between two dates, grouped by day ----
+  let ticketRangeMode = false;
+  wlInitRange('tkr', () => renderTicketsTable());
+  $('tdnRangeBtn').addEventListener('click', () => {
+    ticketRangeMode = true;
+    // start from the day being looked at, so switching never feels like a jump
+    if (selectedTicketDay !== todayISO()){ $('tkrFrom').value = selectedTicketDay; $('tkrTo').value = selectedTicketDay; wlSyncMonth('tkr'); }
+    renderTicketsTable();
+  });
+  $('tkrDayBtn').addEventListener('click', () => { ticketRangeMode = false; renderTicketsTable(); });
+  async function getTicketsForRange(r){
+    const [fy, fm, fd] = r.from.split('-').map(Number), [ty, tm, td] = r.to.split('-').map(Number);
+    const start = new Date(fy, fm - 1, fd, 0, 0, 0, 0), end = new Date(ty, tm - 1, td + 1, 0, 0, 0, 0);
+    const res = await fetchAllPages(() => supabaseClient.from('job_tickets').select('*').eq('org_id', currentOrgId)
+      .gte('created_at', start.toISOString()).lt('created_at', end.toISOString()).order('created_at', { ascending:false }).order('id'));
+    if (res.error) throw res.error;
+    return res.data || [];
+  }
+  function ticketInRange(t, r){ const k = toISODateLocal(t.created_at); return k >= r.from && k <= r.to; }
+
   // Tickets for a day other than today never change once the day is over, so they're fetched
   // once from Supabase and cached (loadTickets() clears this cache on every mutation, since
   // "today" could in theory get edited back-dated — cheap insurance). `tickets` itself already
@@ -5222,7 +5251,11 @@
     const tbody = $('ticketsTableBody');
     const searching = !!term;
 
-    $('ticketDayNav').style.display = searching ? 'none' : 'flex';
+    $('ticketDayNav').style.display = (searching || ticketRangeMode) ? 'none' : 'flex';
+    $('ticketRangeBar').style.display = ticketRangeMode ? 'flex' : 'none';
+    $('ticketRangeSummary').style.display = 'none';
+    const range = ticketRangeMode ? wlRange('tkr') : null;
+    const rangeKey = range ? range.from + '|' + range.to : '';
     $('tdnLabel').textContent = dayLabelFor(selectedTicketDay);
     $('tdnNext').disabled = selectedTicketDay >= todayISO();
     $('tdnPicker').value = selectedTicketDay;
@@ -5236,6 +5269,14 @@
       catch (err){ tbody.style.opacity = ''; tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Search failed — ' + escHtml(err.message || 'check your connection') + '</td></tr>'; return; }
       tbody.style.opacity = '';
       if ($('ticketSearch').value.trim().toLowerCase() !== term) return; // typing moved on
+      if (range) rows = rows.filter(t => ticketInRange(t, range)); // search stays inside the chosen dates
+    } else if (range){
+      tbody.style.opacity = '0.4';
+      try { rows = await getTicketsForRange(range); }
+      catch (err){ tbody.style.opacity = ''; tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Could not load slips — ' + escHtml(err.message || 'check your connection') + '</td></tr>'; return; }
+      tbody.style.opacity = '';
+      const now = ticketRangeMode ? wlRange('tkr') : null;
+      if (!now || now.from + '|' + now.to !== rangeKey || $('ticketSearch').value.trim().toLowerCase() !== term) return;
     } else {
       const requestedDay = selectedTicketDay;
       // Wiping the table to a "Loading…" row and then replacing it is what actually caused the
@@ -5257,9 +5298,16 @@
 
     currentlyRenderedTickets = new Map(rows.map(t => [t.id, t]));
 
+    if (range){
+      const total = rows.reduce((s, t) => s + ticketGrandTotal(t), 0);
+      const unpaid = rows.filter(t => t.payment_status !== 'paid').reduce((s, t) => s + Math.max(0, ticketGrandTotal(t) - Number(t.amount_paid || 0)), 0);
+      $('ticketRangeSummary').textContent = wlRangeLabel(range) + ': ' + rows.length + ' slip' + (rows.length === 1 ? '' : 's') + ' · ' + fmtMoney(total) + ' total' + (unpaid > 0 ? ' · ' + fmtMoney(unpaid) + ' still due' : (rows.length ? ' · all paid' : ''));
+      $('ticketRangeSummary').style.display = 'block';
+    }
+
     if (rows.length === 0){
       const who = creatorFilter ? ' by ' + escHtml(staffName(creatorFilter)) : '';
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">' + (searching ? 'No slip' + who + ' matches "' + escHtml(term) + '" on any date.' : 'No slips' + who + ' on this day.') + '</td></tr>';
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">' + (searching ? 'No slip' + who + ' matches "' + escHtml(term) + '"' + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on any date') + '.' : 'No slips' + who + (range ? ' in ' + escHtml(wlRangeLabel(range)) : ' on this day') + '.') + '</td></tr>';
       return;
     }
 
@@ -5273,7 +5321,7 @@
       if (!dayMap.has(key)) dayMap.set(key, []);
       dayMap.get(key).push(t);
     });
-    const multiDay = dayMap.size > 1 || searching;
+    const multiDay = dayMap.size > 1 || searching || !!range;
     const nextStatuses = Object.keys(TICKET_STATUS_LABEL).filter(s => s !== 'cancelled');
     const statusOptionsHtml = selected => nextStatuses.map(s => '<option value="' + s + '"' + (s === selected ? ' selected' : '') + '>' + TICKET_STATUS_LABEL[s] + '</option>').join('');
     let html = '';
