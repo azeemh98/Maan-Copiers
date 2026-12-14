@@ -1380,6 +1380,7 @@
                 <option value="zero">⚠ ₹0 slips (no amount)</option>
                 <option value="lines">⚠ Slips with a ₹0 line</option>
               </select>
+              <button class="btn-sm" id="ticketAmountExportBtn" style="display:none;" title="Download the slips listed below, with every line and its rate">⬇ Excel</button>
               <select id="ticketCreatorFilter" title="Show only slips created by this person"><option value="">All staff</option></select>
               <div class="search-wrap"><input type="text" id="ticketSearch" placeholder="JT # / customer / phone — all dates…"></div>
             </div>
@@ -5231,6 +5232,42 @@
   $('ticketSearch').addEventListener('input', () => { clearTimeout(ticketSearchTimer); ticketSearchTimer = setTimeout(renderTicketsTable, 300); });
   $('ticketCreatorFilter').addEventListener('change', renderTicketsTable);
   $('ticketAmountFilter').addEventListener('change', renderTicketsTable);
+  // Excel of exactly what the ₹0 finder is showing (after date range / search / status / staff
+  // filters): sheet 1 one row per slip, sheet 2 every line of those slips with "Needs rate".
+  let zeroExportRows = [];
+  $('ticketAmountExportBtn').addEventListener('click', async function(){
+    const rows = zeroExportRows.slice();
+    if (!rows.length){ alert('No slips to export for this filter.'); return; }
+    const mode = $('ticketAmountFilter').value;
+    this.disabled = true; const label = this.textContent; this.textContent = 'Preparing…';
+    try {
+      const res = await fetchByIdsInChunks('job_ticket_items', 'ticket_id', rows.map(t => t.id));
+      if (res.error) throw res.error;
+      const byTicket = new Map();
+      (res.data || []).forEach(i => { if (!byTicket.has(i.ticket_id)) byTicket.set(i.ticket_id, []); byTicket.get(i.ticket_id).push(i); });
+      const isZero = i => !(Number(i.rate) > 0) || !(Number(i.amount) > 0);
+      const slips = rows.map(t => {
+        const items = byTicket.get(t.id) || [];
+        return { 'JT #': t.ticket_no, Date: toISODateLocal(t.created_at), Customer: t.customer_name || 'Walk-in', Phone: t.phone || '',
+          Status: TICKET_STATUS_LABEL[t.status] || t.status, Payment: (t.payment_status || '').toUpperCase(), 'Total (₹)': ticketGrandTotal(t),
+          'Lines': items.length, '₹0 lines': items.filter(isZero).map(i => i.description || '(no description)').join(', '),
+          'Created by': staffName(t.created_by) || '' };
+      });
+      const lines = [];
+      rows.forEach(t => (byTicket.get(t.id) || []).forEach(i => lines.push({ 'JT #': t.ticket_no, Date: toISODateLocal(t.created_at), Customer: t.customer_name || 'Walk-in',
+        Item: i.description || '', Qty: Number(i.quantity) || 0, Unit: i.unit || '', 'Rate (₹)': Number(i.rate) || 0, 'Amount (₹)': Number(i.amount) || 0, 'Needs rate': isZero(i) ? 'YES' : '' })));
+      const wb = XLSX.utils.book_new();
+      const ws1 = XLSX.utils.json_to_sheet(slips);
+      ws1['!cols'] = [{wch:10},{wch:12},{wch:28},{wch:14},{wch:12},{wch:10},{wch:11},{wch:7},{wch:50},{wch:14}];
+      XLSX.utils.book_append_sheet(wb, ws1, 'Slips');
+      const ws2 = XLSX.utils.json_to_sheet(lines.length ? lines : [{ 'JT #': '(no lines)' }]);
+      ws2['!cols'] = [{wch:10},{wch:12},{wch:28},{wch:40},{wch:8},{wch:8},{wch:10},{wch:11},{wch:11}];
+      XLSX.utils.book_append_sheet(wb, ws2, 'Lines');
+      const r = ticketRangeMode ? wlRange('tkr') : null;
+      XLSX.writeFile(wb, 'Slips-' + (mode === 'zero' ? 'Rs0-total' : 'with-Rs0-line') + (r ? '-' + r.from + '-to-' + r.to : '-all-dates') + '-' + todayISO() + '.xlsx');
+    } catch (err){ alert('Export failed — ' + (err.message || err)); }
+    finally { this.disabled = false; this.textContent = label; }
+  });
 
   // Staff names for "created by" / operator: profiles first (loaded for everyone), the
   // org-member list as a fallback.
@@ -5337,6 +5374,8 @@
     let zeroInfo = null;
 
     $('ticketDayNav').style.display = (searching || ticketRangeMode || amountFinder) ? 'none' : 'flex';
+    $('ticketAmountExportBtn').style.display = amountFinder ? 'inline-block' : 'none';
+    zeroExportRows = [];
     $('ticketRangeBar').style.display = ticketRangeMode ? 'flex' : 'none';
     $('ticketRangeSummary').style.display = 'none';
     const range = ticketRangeMode ? wlRange('tkr') : null;
@@ -5395,6 +5434,7 @@
     if (creatorFilter) rows = rows.filter(t => t.created_by === creatorFilter);
 
     currentlyRenderedTickets = new Map(rows.map(t => [t.id, t]));
+    if (amountFinder) zeroExportRows = rows.slice();
 
     if (range){
       const total = rows.reduce((s, t) => s + ticketGrandTotal(t), 0);
