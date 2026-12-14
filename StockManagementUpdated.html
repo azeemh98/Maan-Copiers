@@ -1045,6 +1045,10 @@
               <button class="cat-tab active" data-shv="hist">History — every entry</button>
               <button class="cat-tab" data-shv="sum">Summary — which item went to which customer, day by day</button>
             </div>
+            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:10px;">
+              <div class="field" style="margin:0;"><label for="shMonth">Month</label><input type="month" id="shMonth"></div>
+              <div class="wl-presets" id="shPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="today">Today</button><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
+            </div>
             <div class="row4">
               <div class="field"><label for="shFrom">From</label><input type="date" id="shFrom"></div>
               <div class="field"><label for="shTo">To</label><input type="date" id="shTo"></div>
@@ -1222,6 +1226,7 @@
           <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:0 0 14px;">
             <div class="field" style="margin:0;"><label for="wsRepMonth">Month</label><input type="month" id="wsRepMonth"></div>
             <div class="field" style="margin:0;"><label for="wsRepFrom">From</label><input type="date" id="wsRepFrom"></div><div class="field" style="margin:0;"><label for="wsRepTo">To</label><input type="date" id="wsRepTo"></div>
+            <div class="wl-presets" id="wsRepPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="today">Today</button><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
             <button class="export-btn" id="wsRepXlsxBtn">⭳ Excel</button>
             <button class="export-btn" id="wsRepPdfBtn">🖨 Print / PDF</button>
             <span class="hint" id="wsRepHint">Excel / PDF include only what the filters below show.</span>
@@ -1573,6 +1578,10 @@
         <button class="cat-tab active" data-rsv="hist">History — every entry</button>
         <button class="cat-tab" data-rsv="sum">Summary — which item went to which customer, day by day</button>
       </div>
+      <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:10px;">
+        <div class="field" style="margin:0;"><label for="rsLogMonth">Month</label><input type="month" id="rsLogMonth"></div>
+        <div class="wl-presets" id="rsLogPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="today">Today</button><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
+      </div>
       <div class="row4">
         <div class="field"><label for="rsLogFrom">From</label><input type="date" id="rsLogFrom"></div>
         <div class="field"><label for="rsLogTo">To</label><input type="date" id="rsLogTo"></div>
@@ -1710,6 +1719,7 @@
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:12px;">
           <div class="field" style="margin:0;"><label for="mwlMonth">Month</label><input type="month" id="mwlMonth"></div>
           <div class="field" style="margin:0;"><label for="mwlFrom">From</label><input type="date" id="mwlFrom"></div><div class="field" style="margin:0;"><label for="mwlTo">To</label><input type="date" id="mwlTo"></div>
+          <div class="wl-presets" id="mwlPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="today">Today</button><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
           <div class="field" style="margin:0; flex:1; min-width:200px;"><label for="mwlSearch">Search</label><input type="text" id="mwlSearch" placeholder="Item, employee, machine, note…"></div>
           <button class="export-btn" id="mwlXlsxBtn">⭳ Excel</button>
           <button class="export-btn" id="mwlPdfBtn">🖨 Print / PDF</button>
@@ -6298,6 +6308,7 @@
     $('rsLogKind').value = '';
     $('rsLogFrom').value = toISODateLocal(new Date(Date.now() - 365 * 86400000));
     $('rsLogTo').value = todayISO();
+    $('rsLogMonth').value = '';
     rsView = 'hist';
     document.querySelectorAll('#rsHistTabs .cat-tab').forEach(x => x.classList.toggle('active', x.dataset.rsv === 'hist'));
     loadReadyStockOutLog();
@@ -6372,7 +6383,7 @@
     document.querySelectorAll('#rsHistTabs .cat-tab').forEach(x => x.classList.remove('active'));
     this.classList.add('active'); rsView = this.dataset.rsv; renderReadyStockOutLog();
   }));
-  ['rsLogFrom', 'rsLogTo'].forEach(id => $(id).addEventListener('change', loadReadyStockOutLog));
+  wlInitRange('rsLog', () => loadReadyStockOutLog(), true);
   $('rsLogKind').addEventListener('change', renderReadyStockOutLog);
   const RS_KIND = { in: ['Stock In', 'ok'], out: ['Out · bill', 'received'], reduce: ['Reduced', 'low'], removed: ['Deleted', 'out'] };
   const RS_SRC = { new: 'new item', edit: 'edited', import: 'Excel import', add: 'added (many at once)', delete: 'item deleted', bill: '', ticket: 'job slip' };
@@ -7707,7 +7718,7 @@
   $('shTo').value = todayISO();
   $('shFrom').value = toISODateLocal(new Date(Date.now() - 6 * 86400000));
   $('shToggle').addEventListener('click', () => { if ($('shBody').style.display !== 'none' && !shOpened){ shOpened = true; loadStockHistory(); } });
-  ['shFrom', 'shTo'].forEach(id => $(id).addEventListener('change', loadStockHistory));
+  wlInitRange('sh', () => loadStockHistory(), true);
   ['shKind', 'shCategory'].forEach(id => $(id).addEventListener('change', () => { shLimit = 300; shSumLimit = 40; renderStockHistory(); }));
   $('shSearch').addEventListener('input', () => { shLimit = 300; shSumLimit = 40; renderStockHistory(); });
   document.querySelectorAll('#shTabs .cat-tab').forEach(b => b.addEventListener('click', function(){
@@ -9163,14 +9174,31 @@
     return r.from === r.to ? fmtDate(r.from) : fmtDate(r.from) + ' – ' + fmtDate(r.to);
   }
   function wlRangeKey(r){ const b = wlMonthBounds(r.from.slice(0, 7)); return (r.from === b.from && r.to === b.to) ? r.from.slice(0, 7) : r.from + '_to_' + r.to; }
-  function wlInitRange(card, reload){
+  // Month picker + From/To + quick buttons for any card with ids <card>Month / <card>From / <card>To / <card>Presets.
+  // keep = leave the From/To already set (the card has its own default period).
+  function wlSyncMonth(card){
+    const f = $(card + 'From').value, t = $(card + 'To').value, b = f ? wlMonthBounds(f.slice(0, 7)) : null;
+    $(card + 'Month').value = (b && f === b.from && t === b.to) ? f.slice(0, 7) : '';
+  }
+  function wlInitRange(card, reload, keep){
     const setMonth = () => { const b = wlMonthBounds($(card + 'Month').value || todayISO().slice(0, 7)); $(card + 'From').value = b.from; $(card + 'To').value = b.to; };
-    $(card + 'Month').value = todayISO().slice(0, 7); setMonth();
-    $(card + 'Month').addEventListener('change', () => { setMonth(); reload(); });
+    if (keep && $(card + 'From').value && $(card + 'To').value) wlSyncMonth(card);
+    else { $(card + 'Month').value = todayISO().slice(0, 7); setMonth(); }
+    $(card + 'Month').addEventListener('change', () => { if (!$(card + 'Month').value) return; setMonth(); reload(); });
     ['From', 'To'].forEach(k => $(card + k).addEventListener('change', () => {
       const r = wlRange(card); $(card + 'From').value = r.from; $(card + 'To').value = r.to;
-      const b = wlMonthBounds(r.from.slice(0, 7));
-      $(card + 'Month').value = (r.from === b.from && r.to === b.to) ? r.from.slice(0, 7) : '';
+      wlSyncMonth(card);
+      reload();
+    }));
+    const box = $(card + 'Presets');
+    if (box) box.querySelectorAll('[data-wlp]').forEach(b => b.addEventListener('click', () => {
+      const today = todayISO(), ym = today.slice(0, 7);
+      let r;
+      if (b.dataset.wlp === 'today') r = { from: today, to: today };
+      else if (b.dataset.wlp === '7d') r = { from: toISODateLocal(new Date(Date.now() - 6 * 86400000)), to: today };
+      else if (b.dataset.wlp === 'month') r = wlMonthBounds(ym);
+      else { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); r = wlMonthBounds(toISODateLocal(d).slice(0, 7)); }
+      $(card + 'From').value = r.from; $(card + 'To').value = r.to; wlSyncMonth(card);
       reload();
     }));
   }
