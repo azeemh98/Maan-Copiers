@@ -1486,6 +1486,35 @@
       <div class="stat-card"><div class="s-label">Categories</div><div class="s-val" id="rsStatCats">—</div></div>
     </div>
 
+    <!-- KARAM only: 80 GSM 12X17 print-slip lines -> booklets on the Ready Stock shelf -> delivery slip -->
+    <section class="card" id="kbCard">
+      <h2 class="collapsible" id="kbToggle"><span>📚 KARAM booklets — 80 GSM 12X17 slips → Ready Stock → delivery</span><span class="chev">▶</span></h2>
+      <div id="kbBody" style="display:none; margin-top:18px;">
+        <div class="hint" style="margin-bottom:10px;">Every <b>80 GSM 12X17</b> line on KARAM's job slips. The book code, pages and quantity are read from the slip (<b>51 Sets = 102 booklets</b>; pages = sheets ÷ sets × 2 sides) — check them, tick the lines and <b>Add to Ready Stock</b>. Then tick the lines that are on the shelf and make the <b>delivery slip</b>. Nothing on the print slips is changed.</div>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:10px;">
+          <div class="field" style="margin:0;"><label for="kbMonth">Month</label><input type="month" id="kbMonth"></div>
+          <div class="field" style="margin:0;"><label for="kbFrom">From</label><input type="date" id="kbFrom"></div>
+          <div class="field" style="margin:0;"><label for="kbTo">To</label><input type="date" id="kbTo"></div>
+          <div id="kbPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
+          <div class="field" style="margin:0;"><label for="kbShow">Show</label><select id="kbShow">
+            <option value="todo">Not in Ready Stock yet</option>
+            <option value="done">In Ready Stock</option>
+            <option value="all">All</option>
+          </select></div>
+          <div class="search-wrap" style="margin:0;"><input type="text" id="kbSearch" placeholder="Search JT / code / PO…"></div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <button class="btn-sm primary" id="kbAddBtn" disabled>📥 Add ticked to Ready Stock (0)</button>
+          <button class="btn-sm primary" id="kbDeliverBtn" disabled>🚚 Make delivery slip for KARAM (0)</button>
+        </div>
+        <div class="table-scroll"><table class="data-table">
+          <thead><tr><th style="width:30px;"><input type="checkbox" id="kbSelAll" title="Tick all shown"></th><th>Date</th><th>JT</th><th>On the slip</th><th style="text-align:right;">Sheets</th><th>Book code</th><th style="width:80px;">Pages</th><th style="width:90px;">Qty (booklets)</th><th>Ready Stock</th></tr></thead>
+          <tbody id="kbRows"><tr class="empty-row"><td colspan="9">Open to load…</td></tr></tbody>
+        </table></div>
+        <div class="status-msg" id="kbStatus"></div>
+      </div>
+    </section>
+
     <!-- Bulk add / update Ready Stock from an Excel / CSV list. -->
     <section class="card">
       <h2 class="collapsible" id="rsImportToggle"><span>⬆ Import Ready Stock from Excel</span><span class="chev">▶</span></h2>
@@ -4438,7 +4467,7 @@
   // ---- Ticket line items ----
   // ---- Slip pre-filled from Ready Stock (and, optionally, linking earlier outs that had no slip) ----
   let pendingReadyLinks = [], pendingReadyLinkQty = {};
-  async function startSlipWithReadyLines(lines, linkIds, banner, notes){
+  async function startSlipWithReadyLines(lines, linkIds, banner, notes, partyName){
     document.querySelector('.nav-tab[data-nav="tickets"]').click();
     if (!ticketReadyItems.length) await loadTicketReadyItems();
     renderTicketServiceDatalist();
@@ -4452,8 +4481,13 @@
     $('tkReadyNote').innerHTML = banner || '';
     $('tkReadyNote').style.display = banner ? '' : 'none';
     renderTicketLineItems(); updateTicketTotal();
+    const pickParty = partyName && parties.find(p => p.is_active && p.name.trim().toUpperCase() === String(partyName).trim().toUpperCase());
+    if (pickParty){
+      $('tkPartySearch').value = pickParty.name + (pickParty.phone ? ' — ' + pickParty.phone : '');
+      $('tkPartySearch').dispatchEvent(new Event('input'));   // links the customer and loads their rates for these lines
+    }
     $('tkFormTitle').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => $('tkPartySearch').focus(), 400);
+    if (!pickParty) setTimeout(() => $('tkPartySearch').focus(), 400);
   }
 
   // ---- Party rates on the job slip: the customer's saved rate, else the last rate they were
@@ -6353,6 +6387,144 @@
       '📦 Lines from Ready Stock — pick the customer, set each quantity and rate, then save. A JT and its bill are made, and the items come off the shelf.');
   });
 
+  // ---- 📚 KARAM booklets: 80 GSM 12X17 slip lines -> Ready Stock -> delivery slip ----
+  const KB_PARTY = 'KARAM';
+  let kbLines = [], kbInit = false, kbBusy = false;
+  const kbSel = new Set(), kbEdits = {};
+  toggleCollapsible($('kbToggle'), $('kbBody'));
+  $('kbToggle').addEventListener('click', () => {
+    if ($('kbBody').style.display === 'none') return;
+    if (!kbInit){ kbInit = true; wlInitRange('kb', kbLoad); }
+    kbLoad();
+  });
+  const kbKey = c => String(c || '').toUpperCase().replace(/\s+/g, '');
+  // "80 GSM BKLKT63-12__51 Sets" -> code BKLKT63-12 (or the shelf's own spelling), 51 sets = 102 booklets,
+  // pages = sheets per set x 2 sides. Everything stays editable before it is saved.
+  function kbParse(l){
+    const raw = String(l.description || '');
+    const up = raw.toUpperCase().replace(/^\s*80\s*GSM\s*/, '').replace(/\(?\s*12\s*X\s*17\s*\)?/g, ' ');
+    const head = up.split('__')[0];
+    const m = head.match(/([A-Z&]{2,}(?:\([A-Z]+\))?\s*\d{1,3}(?:\s*-\s*\d{1,3})?)/);
+    let code = m ? m[1].replace(/\s*-\s*/g, '-').trim() : '';
+    if (code){
+      const shelf = readyStockItems.find(r => r.category === 'Booklet' && kbKey(r.code) === kbKey(code));
+      if (shelf) code = shelf.code;
+    }
+    const sets = (up.match(/(\d+)\s*SETS?\b/) || [])[1];
+    const pcs = (up.match(/(\d+)\s*PCS\b/) || [])[1];
+    const qty = sets ? Number(sets) * 2 : (pcs ? Number(pcs) : '');
+    const sides = l.print_sides === 'single' ? 1 : 2;
+    const pages = sets && Number(l.sheets) > 0 ? Math.round(Number(l.sheets) / Number(sets) * sides) : '';
+    return { code, qty, pages };
+  }
+  function kbVal(l){ return Object.assign(kbParse(l), kbEdits[l.item_id] || {}); }
+  function kbParty(){ return parties.find(p => p.name.trim().toUpperCase() === KB_PARTY); }
+  function kbPaper(){ return materials.find(m => String(m.name || '').toUpperCase().replace(/\s+/g, '') === '80GSM12X17'); }
+  async function kbLoad(){
+    const party = kbParty(), paper = kbPaper();
+    if (!party || !paper){ $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">' + (!party ? 'Customer "KARAM" not found in Parties.' : 'Paper "80 GSM 12X17" not found in Stock.') + '</td></tr>'; return; }
+    const r = wlRange('kb');
+    $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">Loading…</td></tr>';
+    const { data, error } = await supabaseClient.rpc('booklet_slip_lines', { p_org_id: currentOrgId, p_party_id: party.id, p_material_id: paper.material_id, p_from: r.from, p_to: r.to });
+    if (error){ $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">' + escHtml(error.message) + '</td></tr>'; return; }
+    kbLines = data || [];
+    [...kbSel].forEach(id => { if (!kbLines.some(l => l.item_id === id)) kbSel.delete(id); });
+    kbRender();
+  }
+  function kbShown(){
+    const show = $('kbShow').value, term = $('kbSearch').value.trim().toLowerCase();
+    return kbLines.filter(l => (show === 'all' || (show === 'done') === !!l.link_id) &&
+      (!term || [l.ticket_no, l.description, l.notes, l.linked_code, kbVal(l).code].some(x => String(x || '').toLowerCase().includes(term))));
+  }
+  function kbRender(){
+    const rows = kbShown();
+    if (!rows.length){ $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">' + (kbLines.length ? 'Nothing matches — try Show: All.' : 'No 80 GSM 12X17 lines on KARAM\'s slips in this period.') + '</td></tr>'; kbUi(); return; }
+    $('kbRows').innerHTML = rows.map(l => {
+      const v = kbVal(l), done = !!l.link_id;
+      const shelf = done && readyStockItems.find(r => r.id === l.ready_item_id);
+      return '<tr data-id="' + l.item_id + '"><td><input type="checkbox" class="kb-sel"' + (kbSel.has(l.item_id) ? ' checked' : '') + '></td>' +
+        '<td>' + fmtDate(l.ticket_day) + '</td><td><b>' + escHtml(l.ticket_no) + '</b>' + (l.notes ? '<div class="item-cat">' + escHtml(l.notes) + '</div>' : '') + '</td>' +
+        '<td>' + escHtml(l.description) + '</td><td style="text-align:right;">' + fmtQty(l.sheets) + '</td>' +
+        (done
+          ? '<td class="item-name">' + escHtml(l.linked_code) + '</td><td>' + (l.linked_pages || '—') + '</td><td style="font-weight:700;">' + fmtQty(l.linked_qty) + '</td>' +
+            '<td>✅ Added' + (shelf ? '<div class="item-cat">On shelf now: ' + fmtQty(shelf.quantity) + '</div>' : '') + '</td>'
+          : '<td><input type="text" class="kb-code" value="' + escHtml(v.code) + '" placeholder="Book code" style="min-width:120px;"></td>' +
+            '<td><input type="number" class="kb-pages" min="1" step="1" value="' + escHtml(v.pages) + '"></td>' +
+            '<td><input type="number" class="kb-qty" min="1" step="1" value="' + escHtml(v.qty) + '"></td><td style="color:var(--muted,#888);">Not yet</td>') +
+        '</tr>';
+    }).join('');
+    $('kbRows').querySelectorAll('tr[data-id]').forEach(tr => {
+      const id = tr.dataset.id, ed = () => (kbEdits[id] = kbEdits[id] || {});
+      tr.querySelector('.kb-sel').addEventListener('change', function(){ if (this.checked) kbSel.add(id); else kbSel.delete(id); kbUi(); });
+      const c = tr.querySelector('.kb-code'), p = tr.querySelector('.kb-pages'), q = tr.querySelector('.kb-qty');
+      if (c) c.addEventListener('input', function(){ ed().code = this.value; });
+      if (p) p.addEventListener('input', function(){ ed().pages = this.value; });
+      if (q) q.addEventListener('input', function(){ ed().qty = this.value; });
+    });
+    kbUi();
+  }
+  function kbUi(){
+    const picked = kbLines.filter(l => kbSel.has(l.item_id));
+    const toAdd = picked.filter(l => !l.link_id).length, toSend = picked.filter(l => l.link_id).length;
+    $('kbAddBtn').disabled = !toAdd || kbBusy; $('kbAddBtn').textContent = '📥 Add ticked to Ready Stock (' + toAdd + ')';
+    $('kbDeliverBtn').disabled = !toSend || kbBusy; $('kbDeliverBtn').textContent = '🚚 Make delivery slip for KARAM (' + toSend + ')';
+    const boxes = [...document.querySelectorAll('#kbRows .kb-sel')];
+    $('kbSelAll').checked = boxes.length > 0 && boxes.every(b => b.checked);
+  }
+  $('kbSelAll').addEventListener('change', function(){
+    kbShown().forEach(l => { if (this.checked) kbSel.add(l.item_id); else kbSel.delete(l.item_id); });
+    kbRender();
+  });
+  $('kbShow').addEventListener('change', kbRender);
+  $('kbSearch').addEventListener('input', kbRender);
+  $('kbAddBtn').addEventListener('click', async () => {
+    const st = $('kbStatus');
+    const picked = kbLines.filter(l => kbSel.has(l.item_id) && !l.link_id).map(l => ({ l, v: kbVal(l) }));
+    const bad = picked.filter(x => !String(x.v.code).trim() || !(Number(x.v.qty) > 0));
+    if (bad.length){ showStatus(st, 'Fill the book code and quantity for: ' + bad.map(x => x.l.ticket_no).join(', '), false); return; }
+    const total = picked.reduce((s, x) => s + Number(x.v.qty), 0);
+    if (!window.confirm('Add ' + picked.length + ' line' + (picked.length === 1 ? '' : 's') + ' (' + fmtQty(total) + ' booklets) to Ready Stock?\n\n' +
+      picked.map(x => x.l.ticket_no + ' → ' + String(x.v.code).trim() + ' × ' + fmtQty(x.v.qty) + (x.v.pages ? ' (' + x.v.pages + ' pages)' : '')).join('\n'))) return;
+    kbBusy = true; kbUi();
+    let ok = 0; const errs = [];
+    for (const x of picked){
+      const { error } = await supabaseClient.rpc('add_booklet_to_ready_stock', { p_ticket_item_id: x.l.item_id, p_code: String(x.v.code).trim(), p_qty: Number(x.v.qty), p_pages: Number(x.v.pages) > 0 ? Math.round(Number(x.v.pages)) : null });
+      if (error) errs.push(x.l.ticket_no + ': ' + error.message);
+      else { ok++; kbSel.delete(x.l.item_id); delete kbEdits[x.l.item_id]; }
+    }
+    kbBusy = false;
+    showStatus(st, (ok ? '✅ ' + ok + ' line' + (ok === 1 ? '' : 's') + ' added to Ready Stock. Show "In Ready Stock" to tick them for delivery.' : '') + (errs.length ? ' ⚠ ' + errs.join(' · ') : ''), !errs.length);
+    await refreshReadyStockPanel();
+    await kbLoad();
+  });
+  $('kbDeliverBtn').addEventListener('click', async () => {
+    const st = $('kbStatus');
+    await loadReadyStock();
+    const picked = kbLines.filter(l => kbSel.has(l.item_id) && l.link_id);
+    const byItem = new Map();
+    picked.forEach(l => {
+      const k = l.ready_item_id || '';
+      const e = byItem.get(k) || { id: l.ready_item_id, code: l.linked_code, qty: 0, jts: new Set() };
+      e.qty += Number(l.linked_qty) || 0; e.jts.add(l.ticket_no); byItem.set(k, e);
+    });
+    const lines = [], short = [];
+    byItem.forEach(e => {
+      const shelf = readyStockItems.find(r => r.id === e.id);
+      const have = shelf ? Number(shelf.quantity) : 0;
+      if (have <= 0){ short.push(e.code + ' — none left on the shelf'); return; }
+      if (have < e.qty) short.push(e.code + ' — only ' + fmtQty(have) + ' of ' + fmtQty(e.qty) + ' on the shelf');
+      lines.push({ id: e.id, code: shelf.code, qty: Math.min(e.qty, have) });
+    });
+    if (!lines.length){ showStatus(st, 'Nothing to deliver: ' + short.join(' · '), false); return; }
+    if (short.length && !window.confirm('Some booklets are short on the shelf:\n\n' + short.join('\n') + '\n\nMake the delivery slip with what is there?')) return;
+    const jts = [...new Set(picked.map(l => l.ticket_no))];
+    const pos = [...new Set(picked.map(l => (l.notes || '').trim()).filter(Boolean))];
+    kbSel.clear(); kbRender();
+    startSlipWithReadyLines(lines, [],
+      '🚚 KARAM delivery — booklets printed on ' + escHtml(jts.join(', ')) + '. Check quantities and rates, then save: a JT and its bill are made, and the booklets come off the Ready Stock shelf.',
+      'Delivery of ' + jts.join(', ') + (pos.length ? ' (' + pos.join('; ') + ')' : ''), KB_PARTY);
+  });
+
   // ---- 🔎 find an item's job slips / bills in the history ----
   function rsFindItem(r){
     $('rsLogSearch').value = r.code;
@@ -6437,7 +6609,7 @@
   wlInitRange('rsLog', () => loadReadyStockOutLog(), true);
   $('rsLogKind').addEventListener('change', renderReadyStockOutLog);
   const RS_KIND = { in: ['Stock In', 'ok'], out: ['Out · bill', 'received'], reduce: ['Reduced', 'low'], removed: ['Deleted', 'out'] };
-  const RS_SRC = { new: 'new item', edit: 'edited', import: 'Excel import', add: 'added (many at once)', delete: 'item deleted', bill: '', ticket: 'job slip' };
+  const RS_SRC = { booklet_slip: 'KARAM booklet slip', new: 'new item', edit: 'edited', import: 'Excel import', add: 'added (many at once)', delete: 'item deleted', bill: '', ticket: 'job slip' };
   async function loadReadyStockOutLog(){
     const from = $('rsLogFrom').value || '2000-01-01', to = $('rsLogTo').value || todayISO();
     const { data, error } = await supabaseClient.from('ready_stock_moves').select('*').eq('org_id', currentOrgId)
@@ -6580,7 +6752,7 @@
     if (!rows.length){ tbody.innerHTML = '<tr class="empty-row"><td colspan="8">' + (readyStockItems.length ? 'Nothing matches this filter.' : 'No ready stock yet — add some above.') + '</td></tr>'; rsUpdateSelUi(); return; }
     tbody.innerHTML = rows.map(r =>
       '<tr><td>' + (Number(r.quantity) > 0 ? '<input type="checkbox" class="rs-sel" data-id="' + r.id + '"' + (rsSelected.has(r.id) ? ' checked' : '') + '>' : '') + '</td>' +
-      '<td>' + escHtml(r.category) + '</td><td class="item-name">' + escHtml(r.code) + '</td>' +
+      '<td>' + escHtml(r.category) + '</td><td class="item-name">' + escHtml(r.code) + (r.pages ? '<div class="item-cat">' + r.pages + ' pages</div>' : '') + '</td>' +
       '<td style="text-align:right; font-weight:700;">' + fmtQty(r.quantity) + '</td><td>' + (r.note ? escHtml(r.note) : '—') + '</td>' +
       '<td>' + rsEntryDate(r) + '</td><td>' + fmtDate(toISODateLocal(r.updated_at)) + '</td>' +
       '<td><div class="row-actions">' + '<button class="rs-find" data-id="' + r.id + '" title="Find its job slips / bills (history)">🔎</button>' + (Number(r.quantity) > 0 ? '<button class="rs-out" data-id="' + r.id + '" title="Stock out against a bill">📤</button>' : '') + '<button class="rs-edit" data-id="' + r.id + '" title="Edit">✎</button>' +
@@ -6658,8 +6830,8 @@
   $('rsExportXlsxBtn').addEventListener('click', function(){
     const rows = filteredReadyStock();
     if (!rows.length){ alert('Nothing to export for this filter.'); return; }
-    const data = rows.map(r => ({ Category: r.category, 'Code / Name': r.code, Quantity: Number(r.quantity), 'Entry Date': r.created_at ? toISODateLocal(r.created_at) : '', 'Last Updated': toISODateLocal(r.updated_at), Note: r.note || '' }));
-    data.push({ Category: 'TOTAL', 'Code / Name': '', Quantity: rows.reduce((s, r) => s + Number(r.quantity), 0), 'Entry Date': '', 'Last Updated': '', Note: '' });
+    const data = rows.map(r => ({ Category: r.category, 'Code / Name': r.code, Pages: r.pages || '', Quantity: Number(r.quantity), 'Entry Date': r.created_at ? toISODateLocal(r.created_at) : '', 'Last Updated': toISODateLocal(r.updated_at), Note: r.note || '' }));
+    data.push({ Category: 'TOTAL', 'Code / Name': '', Pages: '', Quantity: rows.reduce((s, r) => s + Number(r.quantity), 0), 'Entry Date': '', 'Last Updated': '', Note: '' });
     const ws = XLSX.utils.json_to_sheet(data);
     ws['!cols'] = [{wch:16},{wch:34},{wch:10},{wch:14},{wch:14},{wch:30}];
     const wb = XLSX.utils.book_new();
