@@ -770,6 +770,9 @@
        the same bug recurring wherever a printable panel ends up next to a sticky sidebar. */
     .sticky, .side-col-sticky{ position:static !important; }
     main.wrap{ padding:0; max-width:100%; }
+    /* Hidden (visibility) content still takes up room, which printed blank extra pages after the
+       document. While a printable doc is open, take everything else out of the layout entirely. */
+    body:has(.printable-doc.show) *:not(.printable-doc.show, .printable-doc.show *, :has(.printable-doc.show)){ display:none !important; }
   }
 </style>
 </head>
@@ -1573,8 +1576,8 @@
       </div>
       <div class="cat-tabs" id="rsCatTabs"></div>
       <table class="data-table">
-        <thead><tr><th style="width:30px;"><input type="checkbox" id="rsSelAll" title="Select all shown"></th><th>Category</th><th>Code / Name</th><th style="text-align:right;">Qty</th><th>Note</th><th>Updated</th><th></th></tr></thead>
-        <tbody id="rsTableBody"><tr class="empty-row"><td colspan="7">Loading…</td></tr></tbody>
+        <thead><tr><th style="width:30px;"><input type="checkbox" id="rsSelAll" title="Select all shown"></th><th>Category</th><th>Code / Name</th><th style="text-align:right;">Qty</th><th>Note</th><th>Entered</th><th>Updated</th><th></th></tr></thead>
+        <tbody id="rsTableBody"><tr class="empty-row"><td colspan="8">Loading…</td></tr></tbody>
       </table>
     </section>
 
@@ -1641,7 +1644,7 @@
         <div class="inv-meta" id="rsPrintMeta"></div>
       </div>
       <table class="li-table" style="font-size:12.5px; margin-top:16px;">
-        <thead><tr><th>#</th><th>Category</th><th>Code / Name</th><th style="text-align:right;">Qty</th><th>Note</th></tr></thead>
+        <thead><tr><th>#</th><th>Category</th><th>Code / Name</th><th style="text-align:right;">Qty</th><th>Entry date</th><th>Last updated</th><th>Note</th></tr></thead>
         <tbody id="rsPrintRows"></tbody>
       </table>
     </section>
@@ -6551,6 +6554,8 @@
   }
   $('rsCategory').addEventListener('change', function(){ $('rsNewCategoryWrap').style.display = this.value === '__new__' ? 'block' : 'none'; });
 
+  // Entry date = when the item was first put on the Ready Stock list
+  function rsEntryDate(r){ return r.created_at ? fmtDate(toISODateLocal(r.created_at)) : '—'; }
   function filteredReadyStock(){
     const term = $('rsSearch').value.trim().toLowerCase();
     return readyStockItems.filter(r =>
@@ -6572,12 +6577,12 @@
 
     const rows = filteredReadyStock();
     const tbody = $('rsTableBody');
-    if (!rows.length){ tbody.innerHTML = '<tr class="empty-row"><td colspan="7">' + (readyStockItems.length ? 'Nothing matches this filter.' : 'No ready stock yet — add some above.') + '</td></tr>'; rsUpdateSelUi(); return; }
+    if (!rows.length){ tbody.innerHTML = '<tr class="empty-row"><td colspan="8">' + (readyStockItems.length ? 'Nothing matches this filter.' : 'No ready stock yet — add some above.') + '</td></tr>'; rsUpdateSelUi(); return; }
     tbody.innerHTML = rows.map(r =>
       '<tr><td>' + (Number(r.quantity) > 0 ? '<input type="checkbox" class="rs-sel" data-id="' + r.id + '"' + (rsSelected.has(r.id) ? ' checked' : '') + '>' : '') + '</td>' +
       '<td>' + escHtml(r.category) + '</td><td class="item-name">' + escHtml(r.code) + '</td>' +
       '<td style="text-align:right; font-weight:700;">' + fmtQty(r.quantity) + '</td><td>' + (r.note ? escHtml(r.note) : '—') + '</td>' +
-      '<td>' + fmtDate(toISODateLocal(r.updated_at)) + '</td>' +
+      '<td>' + rsEntryDate(r) + '</td><td>' + fmtDate(toISODateLocal(r.updated_at)) + '</td>' +
       '<td><div class="row-actions">' + '<button class="rs-find" data-id="' + r.id + '" title="Find its job slips / bills (history)">🔎</button>' + (Number(r.quantity) > 0 ? '<button class="rs-out" data-id="' + r.id + '" title="Stock out against a bill">📤</button>' : '') + '<button class="rs-edit" data-id="' + r.id + '" title="Edit">✎</button>' +
       (isAdmin ? '<button class="rs-del danger" data-id="' + r.id + '" title="Delete">✕</button>' : '') + '</div></td></tr>').join('');
     tbody.querySelectorAll('.rs-edit').forEach(b => b.addEventListener('click', function(){ const r = readyStockItems.find(x => x.id === this.dataset.id); if (r) startEditReadyStock(r); }));
@@ -6653,10 +6658,10 @@
   $('rsExportXlsxBtn').addEventListener('click', function(){
     const rows = filteredReadyStock();
     if (!rows.length){ alert('Nothing to export for this filter.'); return; }
-    const data = rows.map(r => ({ Category: r.category, 'Code / Name': r.code, Quantity: Number(r.quantity), Note: r.note || '', 'Last Updated': toISODateLocal(r.updated_at) }));
-    data.push({ Category: 'TOTAL', 'Code / Name': '', Quantity: rows.reduce((s, r) => s + Number(r.quantity), 0), Note: '', 'Last Updated': '' });
+    const data = rows.map(r => ({ Category: r.category, 'Code / Name': r.code, Quantity: Number(r.quantity), 'Entry Date': r.created_at ? toISODateLocal(r.created_at) : '', 'Last Updated': toISODateLocal(r.updated_at), Note: r.note || '' }));
+    data.push({ Category: 'TOTAL', 'Code / Name': '', Quantity: rows.reduce((s, r) => s + Number(r.quantity), 0), 'Entry Date': '', 'Last Updated': '', Note: '' });
     const ws = XLSX.utils.json_to_sheet(data);
-    ws['!cols'] = [{wch:16},{wch:34},{wch:10},{wch:30},{wch:14}];
+    ws['!cols'] = [{wch:16},{wch:34},{wch:10},{wch:14},{wch:14},{wch:30}];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Ready Stock');
     XLSX.writeFile(wb, 'Ready-Stock-' + todayISO() + '.xlsx');
@@ -6667,10 +6672,12 @@
     const rows = filteredReadyStock();
     if (!rows.length){ alert('Nothing to print for this filter.'); return; }
     $('rsPrintBiz').innerHTML = '<b>' + escHtml(org.name || 'MAAN COPIERS') + '</b>' + (org.address ? '<br>' + escHtml(org.address) : '');
-    $('rsPrintMeta').innerHTML = 'Date: <b>' + fmtDate(todayISO()) + '</b><br>' + escHtml(readyStockFilterLabel());
+    $('rsPrintMeta').innerHTML = 'Printed: <b>' + fmtDate(todayISO()) + '</b><br>' + escHtml(readyStockFilterLabel()) + '<br>Items: <b>' + rows.length + '</b>';
+    window.addEventListener('afterprint', () => $('rsPrintDoc').classList.remove('show'), { once: true });
     $('rsPrintRows').innerHTML = rows.map((r, i) =>
-      '<tr><td>' + (i + 1) + '</td><td>' + escHtml(r.category) + '</td><td>' + escHtml(r.code) + '</td><td style="text-align:right;">' + fmtQty(r.quantity) + '</td><td>' + escHtml(r.note || '') + '</td></tr>').join('') +
-      '<tr><td colspan="3" style="text-align:right; font-weight:700;">Total</td><td style="text-align:right; font-weight:700;">' + fmtQty(rows.reduce((s, r) => s + Number(r.quantity), 0)) + '</td><td></td></tr>';
+      '<tr><td>' + (i + 1) + '</td><td>' + escHtml(r.category) + '</td><td>' + escHtml(r.code) + '</td><td style="text-align:right;">' + fmtQty(r.quantity) + '</td>' +
+      '<td>' + rsEntryDate(r) + '</td><td>' + fmtDate(toISODateLocal(r.updated_at)) + '</td><td>' + escHtml(r.note || '') + '</td></tr>').join('') +
+      '<tr><td colspan="3" style="text-align:right; font-weight:700;">Total</td><td style="text-align:right; font-weight:700;">' + fmtQty(rows.reduce((s, r) => s + Number(r.quantity), 0)) + '</td><td colspan="3"></td></tr>';
     $('rsPrintDoc').classList.add('show');
     requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
   });
