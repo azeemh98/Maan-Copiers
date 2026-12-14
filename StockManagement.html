@@ -1490,7 +1490,7 @@
     <section class="card" id="kbCard">
       <h2 class="collapsible" id="kbToggle"><span>📚 KARAM booklets — 80 GSM 12X17 slips → Ready Stock → delivery</span><span class="chev">▶</span></h2>
       <div id="kbBody" style="display:none; margin-top:18px;">
-        <div class="hint" style="margin-bottom:10px;">Every <b>80 GSM 12X17</b> line on KARAM's job slips. The book code, pages and quantity are read from the slip (<b>51 Sets = 102 booklets</b>; pages = sheets ÷ sets × 2 sides) — check them, tick the lines and <b>Add to Ready Stock</b>. Then tick the lines that are on the shelf and make the <b>delivery slip</b>. Nothing on the print slips is changed.</div>
+        <div class="hint" style="margin-bottom:10px;">Every <b>80 GSM 12X17</b> line on KARAM's job slips. The book code, pages and quantity are read from the slip (<b>51 Sets = 102 booklets</b>; pages = sheets ÷ sets × 2 sides) — check them, tick the lines and <b>Add to Ready Stock</b>. When they go to KARAM, tick them and press <b>Mark delivered</b> — they come off the shelf against the same print slip (it is already billed, so no new JT or bill is made), and that JT turns <b>Delivered</b> once all its booklets have gone.</div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:10px;">
           <div class="field" style="margin:0;"><label for="kbMonth">Month</label><input type="month" id="kbMonth"></div>
           <div class="field" style="margin:0;"><label for="kbFrom">From</label><input type="date" id="kbFrom"></div>
@@ -1498,14 +1498,16 @@
           <div id="kbPresets" style="display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end;"><button class="btn-sm" data-wlp="7d">Last 7 days</button><button class="btn-sm" data-wlp="month">This month</button><button class="btn-sm" data-wlp="lastmonth">Last month</button></div>
           <div class="field" style="margin:0;"><label for="kbShow">Show</label><select id="kbShow">
             <option value="todo">Not in Ready Stock yet</option>
-            <option value="done">In Ready Stock</option>
+            <option value="done">On the shelf — to deliver</option>
+            <option value="delivered">Delivered</option>
             <option value="all">All</option>
           </select></div>
           <div class="search-wrap" style="margin:0;"><input type="text" id="kbSearch" placeholder="Search JT / code / PO…"></div>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <button class="btn-sm primary" id="kbAddBtn" disabled>📥 Add ticked to Ready Stock (0)</button>
-          <button class="btn-sm primary" id="kbDeliverBtn" disabled>🚚 Make delivery slip for KARAM (0)</button>
+          <span style="display:inline-flex; gap:6px; align-items:center;"><button class="btn-sm primary" id="kbDeliverBtn" disabled>✅ Mark delivered (0)</button>
+          <label for="kbDelDate" style="font-size:12px;">on</label><input type="date" id="kbDelDate" style="width:auto;"></span>
         </div>
         <div class="table-scroll"><table class="data-table">
           <thead><tr><th style="width:30px;"><input type="checkbox" id="kbSelAll" title="Tick all shown"></th><th>Date</th><th>JT</th><th>On the slip</th><th style="text-align:right;">Sheets</th><th>Book code</th><th style="width:80px;">Pages</th><th style="width:90px;">Qty (booklets)</th><th>Ready Stock</th></tr></thead>
@@ -6425,7 +6427,7 @@
     if (!party || !paper){ $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">' + (!party ? 'Customer "KARAM" not found in Parties.' : 'Paper "80 GSM 12X17" not found in Stock.') + '</td></tr>'; return; }
     const r = wlRange('kb');
     $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">Loading…</td></tr>';
-    const { data, error } = await supabaseClient.rpc('booklet_slip_lines', { p_org_id: currentOrgId, p_party_id: party.id, p_material_id: paper.material_id, p_from: r.from, p_to: r.to });
+    const { data, error } = await supabaseClient.rpc('karam_booklet_lines', { p_org_id: currentOrgId, p_party_id: party.id, p_material_id: paper.material_id, p_from: r.from, p_to: r.to });
     if (error){ $('kbRows').innerHTML = '<tr class="empty-row"><td colspan="9">' + escHtml(error.message) + '</td></tr>'; return; }
     kbLines = data || [];
     [...kbSel].forEach(id => { if (!kbLines.some(l => l.item_id === id)) kbSel.delete(id); });
@@ -6433,7 +6435,8 @@
   }
   function kbShown(){
     const show = $('kbShow').value, term = $('kbSearch').value.trim().toLowerCase();
-    return kbLines.filter(l => (show === 'all' || (show === 'done') === !!l.link_id) &&
+    const state = l => !l.link_id ? 'todo' : (l.delivered_on ? 'delivered' : 'done');
+    return kbLines.filter(l => (show === 'all' || state(l) === show) &&
       (!term || [l.ticket_no, l.description, l.notes, l.linked_code, kbVal(l).code].some(x => String(x || '').toLowerCase().includes(term))));
   }
   function kbRender(){
@@ -6447,7 +6450,9 @@
         '<td>' + escHtml(l.description) + '</td><td style="text-align:right;">' + fmtQty(l.sheets) + '</td>' +
         (done
           ? '<td class="item-name">' + escHtml(l.linked_code) + '</td><td>' + (l.linked_pages || '—') + '</td><td style="font-weight:700;">' + fmtQty(l.linked_qty) + '</td>' +
-            '<td>✅ Added' + (shelf ? '<div class="item-cat">On shelf now: ' + fmtQty(shelf.quantity) + '</div>' : '') + '</td>'
+            (l.delivered_on
+              ? '<td>🚚 <b>Delivered</b> ' + fmtDate(l.delivered_on) + (l.delivered_by ? '<div class="item-cat">by ' + escHtml(staffName(l.delivered_by)) + '</div>' : '') + '</td>'
+              : '<td>📦 On the shelf' + (shelf ? '<div class="item-cat">Shelf now: ' + fmtQty(shelf.quantity) + '</div>' : '') + '</td>')
           : '<td><input type="text" class="kb-code" value="' + escHtml(v.code) + '" placeholder="Book code" style="min-width:120px;"></td>' +
             '<td><input type="number" class="kb-pages" min="1" step="1" value="' + escHtml(v.pages) + '"></td>' +
             '<td><input type="number" class="kb-qty" min="1" step="1" value="' + escHtml(v.qty) + '"></td><td style="color:var(--muted,#888);">Not yet</td>') +
@@ -6465,9 +6470,9 @@
   }
   function kbUi(){
     const picked = kbLines.filter(l => kbSel.has(l.item_id));
-    const toAdd = picked.filter(l => !l.link_id).length, toSend = picked.filter(l => l.link_id).length;
+    const toAdd = picked.filter(l => !l.link_id).length, toSend = picked.filter(l => l.link_id && !l.delivered_on).length;
     $('kbAddBtn').disabled = !toAdd || kbBusy; $('kbAddBtn').textContent = '📥 Add ticked to Ready Stock (' + toAdd + ')';
-    $('kbDeliverBtn').disabled = !toSend || kbBusy; $('kbDeliverBtn').textContent = '🚚 Make delivery slip for KARAM (' + toSend + ')';
+    $('kbDeliverBtn').disabled = !toSend || kbBusy; $('kbDeliverBtn').textContent = '✅ Mark delivered (' + toSend + ')';
     const boxes = [...document.querySelectorAll('#kbRows .kb-sel')];
     $('kbSelAll').checked = boxes.length > 0 && boxes.every(b => b.checked);
   }
@@ -6493,36 +6498,32 @@
       else { ok++; kbSel.delete(x.l.item_id); delete kbEdits[x.l.item_id]; }
     }
     kbBusy = false;
-    showStatus(st, (ok ? '✅ ' + ok + ' line' + (ok === 1 ? '' : 's') + ' added to Ready Stock. Show "In Ready Stock" to tick them for delivery.' : '') + (errs.length ? ' ⚠ ' + errs.join(' · ') : ''), !errs.length);
+    showStatus(st, (ok ? '✅ ' + ok + ' line' + (ok === 1 ? '' : 's') + ' added to Ready Stock. Show "On the shelf" to mark them delivered.' : '') + (errs.length ? ' ⚠ ' + errs.join(' · ') : ''), !errs.length);
     await refreshReadyStockPanel();
     await kbLoad();
   });
+  $('kbDelDate').value = todayISO();
   $('kbDeliverBtn').addEventListener('click', async () => {
     const st = $('kbStatus');
-    await loadReadyStock();
-    const picked = kbLines.filter(l => kbSel.has(l.item_id) && l.link_id);
-    const byItem = new Map();
-    picked.forEach(l => {
-      const k = l.ready_item_id || '';
-      const e = byItem.get(k) || { id: l.ready_item_id, code: l.linked_code, qty: 0, jts: new Set() };
-      e.qty += Number(l.linked_qty) || 0; e.jts.add(l.ticket_no); byItem.set(k, e);
-    });
-    const lines = [], short = [];
-    byItem.forEach(e => {
-      const shelf = readyStockItems.find(r => r.id === e.id);
-      const have = shelf ? Number(shelf.quantity) : 0;
-      if (have <= 0){ short.push(e.code + ' — none left on the shelf'); return; }
-      if (have < e.qty) short.push(e.code + ' — only ' + fmtQty(have) + ' of ' + fmtQty(e.qty) + ' on the shelf');
-      lines.push({ id: e.id, code: shelf.code, qty: Math.min(e.qty, have) });
-    });
-    if (!lines.length){ showStatus(st, 'Nothing to deliver: ' + short.join(' · '), false); return; }
-    if (short.length && !window.confirm('Some booklets are short on the shelf:\n\n' + short.join('\n') + '\n\nMake the delivery slip with what is there?')) return;
-    const jts = [...new Set(picked.map(l => l.ticket_no))];
-    const pos = [...new Set(picked.map(l => (l.notes || '').trim()).filter(Boolean))];
-    kbSel.clear(); kbRender();
-    startSlipWithReadyLines(lines, [],
-      '🚚 KARAM delivery — booklets printed on ' + escHtml(jts.join(', ')) + '. Check quantities and rates, then save: a JT and its bill are made, and the booklets come off the Ready Stock shelf.',
-      'Delivery of ' + jts.join(', ') + (pos.length ? ' (' + pos.join('; ') + ')' : ''), KB_PARTY);
+    const picked = kbLines.filter(l => kbSel.has(l.item_id) && l.link_id && !l.delivered_on);
+    if (!picked.length) return;
+    const on = $('kbDelDate').value || todayISO();
+    const total = picked.reduce((s, l) => s + Number(l.linked_qty || 0), 0);
+    if (!window.confirm('Mark ' + picked.length + ' line' + (picked.length === 1 ? '' : 's') + ' (' + fmtQty(total) + ' booklets) as delivered to KARAM on ' + fmtDate(on) + '?\n\n' +
+      picked.map(l => l.ticket_no + ' → ' + l.linked_code + ' × ' + fmtQty(l.linked_qty)).join('\n') +
+      '\n\nThey come off the Ready Stock shelf. No new slip or bill is made — the print slips are already billed.')) return;
+    kbBusy = true; kbUi();
+    try {
+      const { data, error } = await supabaseClient.rpc('deliver_booklet_links', { p_link_ids: picked.map(l => l.link_id), p_on: on });
+      if (error) throw error;
+      picked.forEach(l => kbSel.delete(l.item_id));
+      const closed = (data && data.tickets_delivered) || [];
+      showStatus(st, '✅ ' + data.delivered + ' line' + (data.delivered === 1 ? '' : 's') + ' delivered and taken off the shelf.' +
+        (closed.length ? ' ' + closed.join(', ') + (closed.length === 1 ? ' is' : ' are') + ' now Delivered.' : ''), true);
+    } catch (err){ showStatus(st, err.message || 'Could not mark delivered.', false); }
+    finally { kbBusy = false; }
+    await refreshReadyStockPanel();
+    await kbLoad();
   });
 
   // ---- 🔎 find an item's job slips / bills in the history ----
@@ -6609,7 +6610,7 @@
   wlInitRange('rsLog', () => loadReadyStockOutLog(), true);
   $('rsLogKind').addEventListener('change', renderReadyStockOutLog);
   const RS_KIND = { in: ['Stock In', 'ok'], out: ['Out · bill', 'received'], reduce: ['Reduced', 'low'], removed: ['Deleted', 'out'] };
-  const RS_SRC = { booklet_slip: 'KARAM booklet slip', new: 'new item', edit: 'edited', import: 'Excel import', add: 'added (many at once)', delete: 'item deleted', bill: '', ticket: 'job slip' };
+  const RS_SRC = { booklet_slip: 'KARAM booklet slip', booklet_delivered: 'KARAM booklets delivered (already billed)', new: 'new item', edit: 'edited', import: 'Excel import', add: 'added (many at once)', delete: 'item deleted', bill: '', ticket: 'job slip' };
   async function loadReadyStockOutLog(){
     const from = $('rsLogFrom').value || '2000-01-01', to = $('rsLogTo').value || todayISO();
     const { data, error } = await supabaseClient.from('ready_stock_moves').select('*').eq('org_id', currentOrgId)
