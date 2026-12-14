@@ -2502,7 +2502,10 @@
             <div class="field"><label for="salDaysWorked">Total days worked</label><input type="number" id="salDaysWorked" min="0" step="0.5" placeholder="e.g. 26"></div>
             <div class="field"><label for="salStandardDays">Standard days in month</label><input type="number" id="salStandardDays" min="1" step="0.5" value="26"></div>
           </div>
-          <button class="btn-sm" id="saveAttendanceBtn">Save Attendance</button>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <button class="btn-sm" id="saveAttendanceBtn">Save Attendance</button>
+            <button class="btn-sm" id="salSlipBtn" title="Print / save as PDF the salary slip for this employee and month">🧾 Salary slip</button>
+          </div>
           <div class="status-msg" id="attendanceStatus"></div>
           <div id="salarySummary" style="margin-top:16px;"></div>
           <div class="row4" style="margin-top:16px;">
@@ -9782,10 +9785,14 @@
   async function loadSalarySlips(){
     if (!isAdmin) return;
     $('ssRows').innerHTML = '<tr class="empty-row"><td colspan="9">Loading…</td></tr>'; $('ssFoot').innerHTML = '';
-    const month = $('ssMonth').value || todayISO().slice(0, 7);
+    try { ssData = await computeSalarySlips($('ssMonth').value || todayISO().slice(0, 7)); }
+    catch (e){ $('ssRows').innerHTML = '<tr class="empty-row"><td colspan="9">Could not load: ' + escHtml(e.message || String(e)) + '</td></tr>'; return; }
+    renderSalarySlipsTable();
+  }
+  async function computeSalarySlips(month, onlyIds){
     const { from, to } = monthRange(month);
     if (!employees.length) await loadEmployees();
-    const staff = employees.filter(e => e.is_active);
+    const staff = employees.filter(e => onlyIds ? onlyIds.includes(e.id) : e.is_active);
     const linked = parties.filter(p => p.employee_id && staff.some(e => e.id === p.employee_id));
     const [wRes, pRes, aRes, iRes] = await Promise.all([
       supabaseClient.from('wastage_records').select('employee_id, amount, wastage_date, note, quantity, stock_materials(name, unit)').eq('org_id', currentOrgId).not('employee_id', 'is', null).gte('wastage_date', from).lte('wastage_date', to),
@@ -9795,8 +9802,8 @@
         .eq('type', 'sale').not('status', 'in', '(cancelled,draft)').gte('invoice_date', from).lte('invoice_date', to).order('invoice_date') : Promise.resolve({ data: [] })
     ]);
     const err = [wRes, pRes, aRes, iRes].find(r => r && r.error);
-    if (err){ $('ssRows').innerHTML = '<tr class="empty-row"><td colspan="9">Could not load: ' + escHtml(err.error.message) + '</td></tr>'; return; }
-    ssData = staff.map(e => {
+    if (err) throw new Error(err.error.message);
+    return staff.map(e => {
       const party = linked.find(p => p.employee_id === e.id);
       const wastage = (wRes.data || []).filter(w => w.employee_id === e.id);
       const pays = (pRes.data || []).filter(x => x.employee_id === e.id);
@@ -9809,7 +9816,6 @@
       const pTotal = pays.reduce((t, x) => t + Number(x.amount || 0), 0);
       return { e, att, base, earned: Math.round(earned * 100) / 100, wastage, wTotal, bills, jTotal, pays, pTotal, net: Math.round((earned - wTotal - jTotal - pTotal) * 100) / 100 };
     });
-    renderSalarySlipsTable();
   }
   function renderSalarySlipsTable(){
     if (!ssData.length){ $('ssRows').innerHTML = '<tr class="empty-row"><td colspan="9">No active employees.</td></tr>'; $('ssFoot').innerHTML = ''; return; }
@@ -9824,12 +9830,28 @@
       '<td style="text-align:right;">' + fmtMoney(sum('wTotal')) + '</td><td style="text-align:right;">' + fmtMoney(sum('jTotal')) + '</td><td style="text-align:right;">' + fmtMoney(sum('pTotal')) + '</td><td style="text-align:right;">' + fmtMoney(sum('net')) + '</td></tr>';
   }
   function ssPicked(){ return [...document.querySelectorAll('.ss-pick')].filter(c => c.checked).map(c => ssData[Number(c.dataset.i)]).filter(Boolean); }
-  function ssMonthLabel(){ const [y, m] = ($('ssMonth').value || todayISO().slice(0, 7)).split('-').map(Number); return MONTH_NAMES[m - 1] + ' ' + y; }
+  function ssMonthLabel(month){ const [y, m] = (month || $('ssMonth').value || todayISO().slice(0, 7)).split('-').map(Number); return MONTH_NAMES[m - 1] + ' ' + y; }
 
   $('ssPrintBtn').addEventListener('click', function(){
     const list = ssPicked();
     if (!list.length){ alert('Tick at least one employee.'); return; }
-    const label = ssMonthLabel();
+    printSalarySlips(list, ssMonthLabel());
+  });
+  // Single employee: uses whatever is chosen in Month-End Salary
+  $('salSlipBtn').addEventListener('click', async function(){
+    if (!requireAdmin()) return;
+    const empId = $('salEmployee').value;
+    if (!empId){ alert('Choose an employee first.'); return; }
+    const month = $('salMonth').value || todayISO().slice(0, 7);
+    this.disabled = true;
+    try {
+      const list = await computeSalarySlips(month, [empId]);
+      if (!list.length){ alert('Employee not found.'); return; }
+      printSalarySlips(list, ssMonthLabel(month));
+    } catch (e){ alert('Could not make the slip: ' + (e.message || e)); }
+    finally { this.disabled = false; }
+  });
+  function printSalarySlips(list, label){
     const biz = '<b>' + escHtml(org.name || 'MAAN COPIERS') + '</b>' + (org.address ? '<br>' + escHtml(org.address) : '') + (org.gstin ? '<br>GSTIN: ' + escHtml(org.gstin) : '');
     const row = (a, b, neg) => '<tr><td>' + a + '</td><td class="r">' + (neg && b ? '− ' : '') + fmtMoney(b) + '</td></tr>';
     $('ssSlips').innerHTML = list.map(d => {
@@ -9853,7 +9875,7 @@
     ssPrint.classList.add('show');
     window.addEventListener('afterprint', () => ssPrint.classList.remove('show'), { once: true });
     requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
-  });
+  }
 
   $('ssXlsxBtn').addEventListener('click', function(){
     const list = ssPicked();
