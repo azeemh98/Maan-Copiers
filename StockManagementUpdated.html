@@ -1217,24 +1217,26 @@
         <section class="card">
           <div class="table-head-row">
             <h2>Wastage Log</h2>
-            <div class="search-wrap"><input type="text" id="wastageSearch" placeholder="Search item / employee…"></div>
+            <div class="search-wrap"><input type="text" id="wastageSearch" placeholder="Search item, employee, machine, note…"></div>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:0 0 14px;">
-            <div class="field" style="margin:0;"><label for="wsRepMonth">Monthly report</label><input type="month" id="wsRepMonth"></div>
+            <div class="field" style="margin:0;"><label for="wsRepMonth">Month</label><input type="month" id="wsRepMonth"></div>
             <button class="export-btn" id="wsRepXlsxBtn">⭳ Excel</button>
             <button class="export-btn" id="wsRepPdfBtn">🖨 Print / PDF</button>
-            <span class="hint" id="wsRepHint">Every wastage of the month, by employee, by staff who logged it, by item and by reason.</span>
+            <span class="hint" id="wsRepHint">Excel / PDF include only what the filters below show.</span>
           </div>
-          <div class="cat-tabs" id="wastageReasonTabs">
-            <button class="cat-tab active" data-wreason="all">All</button>
-            <button class="cat-tab" data-wreason="machine_error">Machine</button>
-            <button class="cat-tab" data-wreason="process_error">Print/Cut/Lamination</button>
-            <button class="cat-tab" data-wreason="employee_error">By Employee</button>
+          <div class="wl-filters" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:0 0 12px;">
+            <div class="field" style="margin:0; min-width:150px;"><label for="wsfEmp">Employee</label><select id="wsfEmp" class="wl-f"><option value="">All employees</option></select></div>
+            <div class="field" style="margin:0; min-width:150px;"><label for="wsfMachine">Machine</label><select id="wsfMachine" class="wl-f"><option value="">All machines</option></select></div>
+            <div class="field" style="margin:0; min-width:170px;"><label for="wsfReason">Issue</label><select id="wsfReason" class="wl-f"><option value="">All issues</option><option value="machine_error">Printing Error by Machine</option><option value="process_error">Print, Cut, Lamination Error</option><option value="employee_error">By Employee (charged)</option></select></div>
+            <div class="field" style="margin:0; min-width:130px;"><label for="wsfBy">Logged by</label><select id="wsfBy" class="wl-f"><option value="">Everyone</option></select></div>
+            <button class="btn-sm" id="wsfClear">Clear filters</button>
           </div>
-          <table class="data-table">
-            <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Print</th><th>Reason</th><th>Employee</th><th>Amount</th><th></th></tr></thead>
-            <tbody id="wastageTableBody"><tr class="empty-row"><td colspan="8">Loading…</td></tr></tbody>
-          </table>
+          <div class="hint" id="wsfSummary" style="margin:-4px 0 10px; font-weight:700;"></div>
+          <div class="table-scroll"><table class="data-table">
+            <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Print</th><th>Issue</th><th>Machine</th><th>Employee</th><th>Amount</th><th>By</th><th></th></tr></thead>
+            <tbody id="wastageTableBody"><tr class="empty-row"><td colspan="10">Loading…</td></tr></tbody>
+          </table></div>
         </section>
 
         <section class="card printable-doc" id="wsPrintDoc">
@@ -1710,6 +1712,14 @@
           <button class="export-btn" id="mwlXlsxBtn">⭳ Excel</button>
           <button class="export-btn" id="mwlPdfBtn">🖨 Print / PDF</button>
         </div>
+        <div class="wl-filters" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin:0 0 12px;">
+            <div class="field" style="margin:0; min-width:150px;"><label for="mwlfEmp">Employee</label><select id="mwlfEmp" class="wl-f"><option value="">All employees</option></select></div>
+            <div class="field" style="margin:0; min-width:150px;"><label for="mwlfMachine">Machine</label><select id="mwlfMachine" class="wl-f"><option value="">All machines</option></select></div>
+            <div class="field" style="margin:0; min-width:170px;"><label for="mwlfReason">Issue</label><select id="mwlfReason" class="wl-f"><option value="">All issues</option><option value="machine_error">Printing Error by Machine</option><option value="process_error">Print, Cut, Lamination Error</option><option value="employee_error">By Employee (charged)</option></select></div>
+            <div class="field" style="margin:0; min-width:130px;"><label for="mwlfBy">Logged by</label><select id="mwlfBy" class="wl-f"><option value="">Everyone</option></select></div>
+            <button class="btn-sm" id="mwlfClear">Clear filters</button>
+          </div>
+          <div class="hint" id="mwlfSummary" style="margin:-4px 0 10px; font-weight:700;"></div>
         <div class="stats-row">
           <div class="stat-card"><div class="s-label">Entries</div><div class="s-val" id="mwlCount">—</div></div>
           <div class="stat-card danger"><div class="s-label">Quantity wasted</div><div class="s-val" id="mwlQty" style="font-size:18px;">—</div></div>
@@ -9101,34 +9111,75 @@
 
   // ---- Monthly wastage report (Excel / PDF): by employee, by staff who logged it, by item, by reason ----
   $('wsRepMonth').value = todayISO().slice(0, 7);
+  // ---- Wastage log filters (employee / machine / issue / logged by), shared by Stock and Machine logs ----
+  const WL_NONE = '__none';
+  function wlFillFilters(px, rows){
+    const fill = (id, values, noneLabel) => {
+      const sel = $(px + id); if (!sel) return;
+      const prev = sel.value, first = sel.options[0].outerHTML;
+      const vals = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      if (prev && prev !== WL_NONE && !vals.includes(prev)) vals.push(prev);
+      sel.innerHTML = first + (noneLabel ? '<option value="' + WL_NONE + '">' + noneLabel + '</option>' : '') + vals.map(v => '<option value="' + escHtml(v) + '">' + escHtml(v) + '</option>').join('');
+      sel.value = prev;
+    };
+    fill('Emp', rows.map(r => r.employee), 'Not charged to anyone');
+    fill('Machine', rows.map(r => r.machine), 'Not from a machine');
+    fill('By', rows.map(r => r.by).filter(v => v !== '—'));
+  }
+  function wlApplyFilters(px, rows){
+    const v = id => ($(px + id) ? $(px + id).value : '');
+    const emp = v('Emp'), mac = v('Machine'), rsn = v('Reason'), by = v('By');
+    return rows.filter(r =>
+      (!emp || (emp === WL_NONE ? !r.employee : r.employee === emp)) &&
+      (!mac || (mac === WL_NONE ? !r.machine : r.machine === mac)) &&
+      (!rsn || r.reasonKey === rsn) && (!by || r.by === by));
+  }
+  function wlFilterLabel(px){
+    const parts = [];
+    ['Emp', 'Machine', 'Reason', 'By'].forEach(id => { const sel = $(px + id); if (sel && sel.value) parts.push(sel.options[sel.selectedIndex].text); });
+    return parts.join(' · ');
+  }
+  function wlSummaryText(rows){
+    const qty = {}; rows.forEach(r => { qty[r.unit] = (qty[r.unit] || 0) + r.qty; });
+    return rows.length ? fmtQty(rows.length) + ' entr' + (rows.length === 1 ? 'y' : 'ies') + ' · ' + wsQtyText(qty) + ' · ' + fmtMoney(rows.reduce((t, r) => t + r.amount, 0)) : '';
+  }
+  function wlWire(px, onChange){
+    ['Emp', 'Machine', 'Reason', 'By'].forEach(id => $(px + id).addEventListener('change', onChange));
+    $(px + 'Clear').addEventListener('click', () => { ['Emp', 'Machine', 'Reason', 'By'].forEach(id => { $(px + id).value = ''; }); onChange(); });
+  }
+
   async function wastageLogRows(ym){
     const [y, m] = ym.split('-').map(Number);
     const from = ym + '-01', to = ym + '-' + String(new Date(y, m, 0).getDate()).padStart(2, '0');
     const { data, error } = await supabaseClient.rpc('wastage_log', { p_org_id: currentOrgId, p_from: from, p_to: to });
     return (error ? [] : data || []).map(w => ({
       date: w.day, item: w.item || 'Item', unit: w.unit || '', qty: Number(w.quantity) || 0,
-      sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''), sidesRaw: w.print_sides,
+      sides: w.print_sides === 'double' ? 'BS' : (w.print_sides === 'single' ? 'SS' : ''), sidesRaw: w.print_sides, id: w.id, reasonKey: w.reason,
       reason: WASTAGE_REASON_LABEL[w.reason] || w.reason, isEmp: w.reason === 'employee_error',
       employee: w.reason === 'employee_error' ? (w.employee || 'Employee') : '', amount: Number(w.amount) || 0,
       note: w.note || '', machine: w.machine || '', by: (w.logged_by_name ? titleCase(w.logged_by_name) : staffName(w.logged_by)) || '—' }));
   }
-  async function wsMonthData(ymArg){
+  async function wsMonthData(ymArg, px){
     const ym = ymArg || $('wsRepMonth').value || todayISO().slice(0, 7);
     const [y, m] = ym.split('-').map(Number);
-    const rows = (await wastageLogRows(ym)).slice().reverse();
+    let rows = (await wastageLogRows(ym)).slice().reverse();
+    const filters = px ? wlFilterLabel(px) : '';
+    if (px) rows = wlApplyFilters(px, rows);
     const label = MONTH_NAMES[m - 1] + ' ' + y;
     // groupings
     const group = (keyFn) => { const g = new Map(); rows.forEach(r => { const k = keyFn(r); if (!k) return; const x = g.get(k) || { entries: 0, qty: {}, amount: 0 };
       x.entries++; x.qty[r.unit] = (x.qty[r.unit] || 0) + r.qty; x.amount += r.amount; g.set(k, x); }); return [...g].sort((a, b) => b[1].amount - a[1].amount || b[1].entries - a[1].entries); };
-    return { ym, label, rows, byEmployee: group(r => r.isEmp ? (r.employee || 'Employee') : ''), byStaff: group(r => r.by), byItem: group(r => r.item), byReason: group(r => r.reason),
+    return { ym, label, filters, rows, byEmployee: group(r => r.isEmp ? (r.employee || 'Employee') : ''), byStaff: group(r => r.by), byItem: group(r => r.item), byReason: group(r => r.reason),
       total: rows.reduce((s, r) => s + r.amount, 0), charged: rows.filter(r => r.isEmp).reduce((s, r) => s + r.amount, 0) };
   }
   const wsQtyText = q => Object.keys(q).map(u => fmtQty(Math.round(q[u] * 100) / 100) + ' ' + u).join(', ');
-  async function wsExportExcel(ym, btn){
+  function wsGroupBy(rows, keyFn){ const g = new Map(); rows.forEach(r => { const k = keyFn(r); if (!k) return; const x = g.get(k) || { entries: 0, qty: {}, amount: 0 };
+    x.entries++; x.qty[r.unit] = (x.qty[r.unit] || 0) + r.qty; x.amount += r.amount; g.set(k, x); }); return [...g].sort((a, b) => b[1].amount - a[1].amount || b[1].entries - a[1].entries); }
+  async function wsExportExcel(ym, btn, px){
     btn.disabled = true;
     try {
-      const d = await wsMonthData(ym);
-      if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
+      const d = await wsMonthData(ym, px);
+      if (!d.rows.length){ alert('No wastage in ' + d.label + (d.filters ? ' for ' + d.filters : '') + '.'); return; }
       const sum = list => list.map(([k, x]) => ({ Name: k, Entries: x.entries, Quantity: wsQtyText(x.qty), Amount: Math.round(x.amount * 100) / 100 }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byEmployee).map(r => ({ Employee: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Charged (₹)': r.Amount }))
@@ -9136,31 +9187,34 @@
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byStaff).map(r => ({ 'Logged by': r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By staff');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byItem).map(r => ({ Item: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By item');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(d.byReason).map(r => ({ Reason: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By reason');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.rows.map(r => ({ Date: r.date, Item: r.item, Qty: r.qty, Unit: r.unit, Print: r.sides, Reason: r.reason,
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum(wsGroupBy(d.rows, r => r.machine || 'Not from a machine')).map(r => ({ Machine: r.Name, Entries: r.Entries, Quantity: r.Quantity, 'Amount (₹)': r.Amount }))), 'By machine');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.rows.map(r => ({ Date: r.date, Item: r.item, Qty: r.qty, Unit: r.unit, Print: r.sides, Issue: r.reason, Machine: r.machine,
         'Employee charged': r.employee, 'Amount (₹)': r.amount, Note: r.note, 'Logged by': r.by }))), 'All entries');
-      XLSX.writeFile(wb, 'Wastage-' + d.ym + '.xlsx');
+      if (d.filters) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([{ Month: d.label, Filters: d.filters }]), 'Filters');
+      XLSX.writeFile(wb, 'Wastage-' + d.ym + (d.filters ? '-' + d.filters.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') : '') + '.xlsx');
     } finally { btn.disabled = false; }
   }
-  $('wsRepXlsxBtn').addEventListener('click', function(){ wsExportExcel($('wsRepMonth').value, this); });
-  $('wsRepPdfBtn').addEventListener('click', function(){ wsPrintReport($('wsRepMonth').value, this); });
-  async function wsPrintReport(ym, btn){
+  $('wsRepXlsxBtn').addEventListener('click', function(){ wsExportExcel($('wsRepMonth').value, this, 'wsf'); });
+  $('wsRepPdfBtn').addEventListener('click', function(){ wsPrintReport($('wsRepMonth').value, this, 'wsf'); });
+  async function wsPrintReport(ym, btn, px){
     btn.disabled = true;
     try {
-      const d = await wsMonthData(ym);
-      if (!d.rows.length){ alert('No wastage recorded in ' + d.label + '.'); return; }
+      const d = await wsMonthData(ym, px);
+      if (!d.rows.length){ alert('No wastage in ' + d.label + (d.filters ? ' for ' + d.filters : '') + '.'); return; }
       const table = (title, head, list) => '<h3 style="margin:18px 0 6px; font-size:14px;">' + title + '</h3><table class="li-table" style="font-size:12px;"><thead><tr>' +
         head.map((h, i) => '<th' + (i ? ' style="text-align:right;"' : '') + '>' + h + '</th>').join('') + '</tr></thead><tbody>' +
         list.map(([k, x]) => '<tr><td>' + escHtml(k) + '</td><td style="text-align:right;">' + x.entries + '</td><td style="text-align:right;">' + escHtml(wsQtyText(x.qty)) + '</td><td style="text-align:right;">' + fmtMoney(x.amount) + '</td></tr>').join('') + '</tbody></table>';
-      $('wsPrintTitle').textContent = 'WASTAGE REPORT — ' + d.label.toUpperCase();
+      $('wsPrintTitle').textContent = 'WASTAGE REPORT — ' + d.label.toUpperCase() + (d.filters ? ' — ' + d.filters.toUpperCase() : '');
       $('wsPrintBiz').innerHTML = '<b>' + escHtml(org.name || 'MAAN COPIERS') + '</b>' + (org.address ? '<br>' + escHtml(org.address) : '');
       $('wsPrintMeta').innerHTML = 'Entries: <b>' + d.rows.length + '</b><br>Total: <b>' + fmtMoney(d.total) + '</b><br>Charged to employees: <b>' + fmtMoney(d.charged) + '</b>';
       $('wsPrintBody').innerHTML =
         (d.byEmployee.length ? table('Charged to employees', ['Employee', 'Entries', 'Quantity', 'Amount'], d.byEmployee) : '<p style="margin:14px 0; font-size:13px;">No wastage was charged to an employee this month.</p>') +
         table('By staff who logged it', ['Logged by', 'Entries', 'Quantity', 'Amount'], d.byStaff) +
         table('By item', ['Item', 'Entries', 'Quantity', 'Amount'], d.byItem) +
-        table('By reason', ['Reason', 'Entries', 'Quantity', 'Amount'], d.byReason) +
-        '<h3 style="margin:18px 0 6px; font-size:14px;">All entries</h3><table class="li-table" style="font-size:11px;"><thead><tr><th>Date</th><th>Item</th><th style="text-align:right;">Qty</th><th>Print</th><th>Reason</th><th>Employee</th><th style="text-align:right;">Amount</th><th>Note</th><th>By</th></tr></thead><tbody>' +
-        d.rows.map(r => '<tr><td>' + fmtDate(r.date) + '</td><td>' + escHtml(r.item) + '</td><td style="text-align:right;">' + fmtQty(r.qty) + ' ' + escHtml(r.unit) + '</td><td>' + r.sides + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.employee || '—') + '</td>' +
+        table('By issue', ['Issue', 'Entries', 'Quantity', 'Amount'], d.byReason) +
+        table('By machine', ['Machine', 'Entries', 'Quantity', 'Amount'], wsGroupBy(d.rows, r => r.machine || 'Not from a machine')) +
+        '<h3 style="margin:18px 0 6px; font-size:14px;">All entries</h3><table class="li-table" style="font-size:11px;"><thead><tr><th>Date</th><th>Item</th><th style="text-align:right;">Qty</th><th>Print</th><th>Issue</th><th>Machine</th><th>Employee</th><th style="text-align:right;">Amount</th><th>Note</th><th>By</th></tr></thead><tbody>' +
+        d.rows.map(r => '<tr><td>' + fmtDate(r.date) + '</td><td>' + escHtml(r.item) + '</td><td style="text-align:right;">' + fmtQty(r.qty) + ' ' + escHtml(r.unit) + '</td><td>' + r.sides + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.machine || '—') + '</td><td>' + escHtml(r.employee || '—') + '</td>' +
           '<td style="text-align:right;">' + (r.amount ? fmtMoney(r.amount) : '—') + '</td><td>' + escHtml(r.note) + '</td><td>' + escHtml(r.by) + '</td></tr>').join('') + '</tbody></table>';
       $('wsPrintDoc').classList.add('show');
       window.addEventListener('afterprint', () => $('wsPrintDoc').classList.remove('show'), { once: true });
@@ -9177,8 +9231,9 @@
   $('mwlToggle').addEventListener('click', () => { if ($('mwlBody').style.display !== 'none') loadMachineWastageLog(); });
   $('mwlMonth').addEventListener('change', loadMachineWastageLog);
   $('mwlSearch').addEventListener('input', renderMachineWastageLog);
-  $('mwlXlsxBtn').addEventListener('click', function(){ wsExportExcel($('mwlMonth').value, this); });
-  $('mwlPdfBtn').addEventListener('click', function(){ wsPrintReport($('mwlMonth').value, this); });
+  $('mwlXlsxBtn').addEventListener('click', function(){ wsExportExcel($('mwlMonth').value, this, 'mwlf'); });
+  $('mwlPdfBtn').addEventListener('click', function(){ wsPrintReport($('mwlMonth').value, this, 'mwlf'); });
+  wlWire('mwlf', () => renderMachineWastageLog());
   async function loadMachineWastageLog(){
     $('mwlRows').innerHTML = '<tr class="empty-row"><td colspan="10">Loading…</td></tr>';
     mwlRows = await wastageLogRows($('mwlMonth').value || todayISO().slice(0, 7));
@@ -9186,7 +9241,9 @@
   }
   function renderMachineWastageLog(){
     const term = $('mwlSearch').value.trim().toLowerCase();
-    const rows = mwlRows.filter(r => !term || [r.item, r.employee, r.machine, r.note, r.reason, r.by].some(v => (v || '').toLowerCase().includes(term)));
+    wlFillFilters('mwlf', mwlRows);
+    const rows = wlApplyFilters('mwlf', mwlRows).filter(r => !term || [r.item, r.employee, r.machine, r.note, r.reason, r.by].some(v => (v || '').toLowerCase().includes(term)));
+    $('mwlfSummary').textContent = wlFilterLabel('mwlf') ? 'Showing: ' + wlFilterLabel('mwlf') : '';
     const qty = {}; rows.forEach(r => { qty[r.unit] = (qty[r.unit] || 0) + r.qty; });
     $('mwlCount').textContent = fmtQty(rows.length);
     $('mwlQty').textContent = rows.length ? wsQtyText(qty) : '—';
@@ -9196,7 +9253,7 @@
         '<td>' + (r.sidesRaw ? sidesBadge(r.sidesRaw) : '—') + '</td><td>' + escHtml(r.reason) + '</td><td>' + escHtml(r.machine || '—') + '</td>' +
         '<td>' + escHtml(r.employee || '—') + '</td><td style="text-align:right;">' + (r.amount ? fmtMoney(r.amount) : '—') + '</td>' +
         '<td>' + escHtml(r.note || '—') + '</td><td>' + escHtml(r.by) + '</td></tr>').join('')
-      : '<tr class="empty-row"><td colspan="10">' + (mwlRows.length ? 'Nothing matches the search.' : 'No wastage recorded in this month.') + '</td></tr>';
+      : '<tr class="empty-row"><td colspan="10">' + (mwlRows.length ? 'Nothing matches the filters / search.' : 'No wastage recorded in this month.') + '</td></tr>';
   }
   $('wsClosePrintBtn').addEventListener('click', () => $('wsPrintDoc').classList.remove('show'));
   $('wsPrintDocBtn').addEventListener('click', () => window.print());
@@ -9262,35 +9319,44 @@
   }));
   $('wsMaterial').addEventListener('change', () => { wsAmountManual = false; wsSuggestAmount(); });
 
+  let wsLogRows = [];
   async function loadWastageRecords(){
-    const { data, error } = await supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category), employees(name)').eq('org_id', currentOrgId).order('wastage_date', { ascending:false }).limit(200);
+    const [{ data, error }, monthRows] = await Promise.all([
+      supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category), employees(name)').eq('org_id', currentOrgId).order('wastage_date', { ascending:false }).limit(200),
+      wastageLogRows($('wsRepMonth').value || todayISO().slice(0, 7))
+    ]);
     wastageRecords = error ? [] : (data || []);
+    wsLogRows = monthRows;
   }
-
-  document.querySelectorAll('#wastageReasonTabs .cat-tab').forEach(btn => btn.addEventListener('click', function(){
-    document.querySelectorAll('#wastageReasonTabs .cat-tab').forEach(b => b.classList.remove('active'));
-    this.classList.add('active');
-    wastageReasonFilter = this.dataset.wreason;
+  $('wsRepMonth').addEventListener('change', async () => {
+    $('wastageTableBody').innerHTML = '<tr class="empty-row"><td colspan="10">Loading…</td></tr>';
+    wsLogRows = await wastageLogRows($('wsRepMonth').value || todayISO().slice(0, 7));
     renderWastageTable();
-  }));
+  });
   $('wastageSearch').addEventListener('input', renderWastageTable);
+  wlWire('wsf', () => renderWastageTable());
 
   function renderWastageTable(){
     const term = $('wastageSearch').value.trim().toLowerCase();
-    let rows = wastageRecords.slice();
-    if (wastageReasonFilter !== 'all') rows = rows.filter(w => w.reason === wastageReasonFilter);
-    if (term) rows = rows.filter(w => (w.stock_materials?.name || '').toLowerCase().includes(term) || (w.employees?.name || '').toLowerCase().includes(term));
+    wlFillFilters('wsf', wsLogRows);
+    const rows = wlApplyFilters('wsf', wsLogRows).filter(r => !term || [r.item, r.employee, r.machine, r.note, r.reason, r.by].some(v => (v || '').toLowerCase().includes(term)));
+    const lbl = wlFilterLabel('wsf');
+    $('wsfSummary').textContent = rows.length ? (lbl ? 'Showing ' + lbl + ': ' : '') + wlSummaryText(rows) : '';
     const tbody = $('wastageTableBody');
-    if (rows.length === 0){ tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No wastage recorded yet.</td></tr>'; return; }
-    tbody.innerHTML = rows.map(w => {
-      const mat = w.stock_materials || { name:'Unknown', unit:'unit' };
-      const delBtn = isAdmin ? '<button class="ws-edit" data-id="' + w.id + '" title="Edit (admin)">✎</button><button class="ws-del danger" data-id="' + w.id + '" title="Delete">✕</button>' : '';
-      return '<tr><td>' + fmtDate(w.wastage_date) + '</td><td class="item-name">' + mat.name + '</td><td>' + fmtQty(w.quantity) + ' ' + mat.unit + '</td>' +
-        '<td>' + (w.print_sides ? sidesBadge(w.print_sides).replace('margin-left:5px', '') : '—') + '</td>' +
-        '<td>' + WASTAGE_REASON_LABEL[w.reason] + '</td><td>' + (w.employees?.name || '—') + '</td><td>' + (w.amount > 0 ? fmtMoney(w.amount) : '—') + '</td>' +
+    if (rows.length === 0){ tbody.innerHTML = '<tr class="empty-row"><td colspan="10">' + (wsLogRows.length ? 'Nothing matches the filters / search.' : 'No wastage recorded in this month.') + '</td></tr>'; return; }
+    tbody.innerHTML = rows.map(r => {
+      const delBtn = isAdmin ? '<button class="ws-edit" data-id="' + r.id + '" title="Edit (admin)">✎</button><button class="ws-del danger" data-id="' + r.id + '" title="Delete">✕</button>' : '';
+      return '<tr><td>' + fmtDate(r.date) + '</td><td class="item-name">' + escHtml(r.item) + '</td><td>' + fmtQty(r.qty) + ' ' + escHtml(r.unit) + '</td>' +
+        '<td>' + (r.sidesRaw ? sidesBadge(r.sidesRaw).replace('margin-left:5px', '') : '—') + '</td>' +
+        '<td>' + escHtml(r.reason) + (r.note ? '<div class="hint">' + escHtml(r.note) + '</div>' : '') + '</td><td>' + escHtml(r.machine || '—') + '</td><td>' + escHtml(r.employee || '—') + '</td>' +
+        '<td>' + (r.amount > 0 ? fmtMoney(r.amount) : '—') + '</td><td>' + escHtml(r.by) + '</td>' +
         '<td><div class="row-actions">' + delBtn + '</div></td></tr>';
     }).join('');
-    tbody.querySelectorAll('.ws-edit').forEach(btn => btn.addEventListener('click', function(){ const w = wastageRecords.find(x => x.id === this.dataset.id); if (w) startEditWastage(w); }));
+    tbody.querySelectorAll('.ws-edit').forEach(btn => btn.addEventListener('click', async function(){
+      let w = wastageRecords.find(x => x.id === this.dataset.id);
+      if (!w){ const { data } = await supabaseClient.from('wastage_records').select('*, stock_materials(name, unit, category), employees(name)').eq('id', this.dataset.id).maybeSingle(); w = data; }
+      if (w) startEditWastage(w);
+    }));
     tbody.querySelectorAll('.ws-del').forEach(btn => btn.addEventListener('click', async function(){
       if (!window.confirm('Delete this wastage entry? This does not restore the stock automatically.')) return;
       const { error } = await supabaseClient.from('wastage_records').delete().eq('id', this.dataset.id);
